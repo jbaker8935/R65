@@ -414,6 +414,7 @@ class TypeAlias(Declaration):
 class IncludeStmt(Declaration):
     """Include statement."""
     path: str
+    attributes: List[Attribute] = field(default_factory=list)
 
 
 @dataclass

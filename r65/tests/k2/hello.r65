@@ -1,0 +1,18 @@
+// P2/P3 gate: an R65 program writes to the K2 text plane.
+include!("stdlib/k2/screen.r65")
+
+static MSG: [u8; 12] = "Hello, K2!\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    k2_puts(&MSG as far *u8);
+    loop {
+        k2_wait_frame();
+    }
+}

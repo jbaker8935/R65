@@ -1,0 +1,37 @@
+// P7: save HELLO.TXT onto the card so the host can read it back.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/file.r65")
+
+static NAME: [u8; 10] = "HELLO.TXT\0";
+static DATA: [u8; 12] = "saved-hello\0";
+static OKMSG: [u8; 3] = "OK\0";
+static ERMSG: [u8; 3] = "ER\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    let e: u8 = k2_sd_init();
+    if e != 0 {
+        k2_puts(&ERMSG as far *u8);
+        k2_print_hex8(e);
+        loop {
+            k2_wait_frame();
+        }
+    }
+    if k2_save_file(&NAME as far *u8, &DATA as far *u8, 11) == 0 {
+        k2_puts(&ERMSG as far *u8);
+        k2_print_hex8(k2_file_error());
+        loop {
+            k2_wait_frame();
+        }
+    }
+    k2_puts(&OKMSG as far *u8);
+    loop {
+        k2_wait_frame();
+    }
+}

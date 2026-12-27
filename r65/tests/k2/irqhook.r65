@@ -1,0 +1,41 @@
+// P9: user SOF hook via k2_set_irq (near RTS, CRT owns the vector).
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/irq.r65")
+
+static OK: [u8; 3] = "OK\0";
+
+union Hook {
+    f: near fn(),
+    w: u16,
+}
+
+#[lowram]
+static mut N: u8;
+#[lowram]
+static mut HOOK: Hook;
+
+#[stack(0x1000, 0x1FFF)]
+
+near fn on_sof() {
+    N++;
+}
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    N = 0;
+    HOOK.f = on_sof;
+    k2_set_irq(HOOK.w);
+    loop {
+        k2_wait_frame();
+        if N != 0 {
+            k2_goto(0, 0);
+            k2_puts(&OK as far *u8);
+            loop {
+                k2_wait_frame();
+            }
+        }
+    }
+}

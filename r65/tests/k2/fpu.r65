@@ -1,0 +1,28 @@
+// P9: IEEE binary32 FPU at $F01E80. 1.0 + 1.0 = 2.0.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/fpu.r65")
+
+static OK: [u8; 3] = "OK\0";
+static BAD: [u8; 4] = "BAD\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    // IEEE 1.0 = 0x3F800000 LE
+    k2_fpu_set_a(0, 0, 0x80, 0x3F);
+    k2_fpu_set_b(0, 0, 0x80, 0x3F);
+    k2_fpu_run(K2_FPU_ADD);
+    if k2_fpu_result_eq(0, 0, 0, 0x40) != 0 {
+        k2_puts(&OK as far *u8);
+    } else {
+        k2_puts(&BAD as far *u8);
+    }
+    loop {
+        k2_wait_frame();
+    }
+}

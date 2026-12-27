@@ -210,19 +210,35 @@ class SymbolDefinitionGenerator:
         # Sort by address
         allocations.sort(key=lambda a: a.address)
 
-        # Split into bank $7E and bank $7F groups
-        bank_7e = [a for a in allocations if a.address < 0x7F0000]
-        bank_7f = [a for a in allocations if a.address >= 0x7F0000]
+        target = getattr(self.allocator, 'target', None)
+        if target is not None and target.name == 'k2':
+            split = target.ram_bank2_base
+            bank_lo = [a for a in allocations if a.address < split]
+            bank_hi = [a for a in allocations if a.address >= split]
+            if bank_lo:
+                self._emit_ram_ramsection(
+                    bank_lo, bank=target.bank_of(target.ram_bank_base),
+                    slot=target.ram_slot, section_name="ram.02",
+                    bank_base=target.ram_bank_base)
+            if bank_hi:
+                self._emit_ram_ramsection(
+                    bank_hi, bank=target.bank_of(target.ram_bank2_base),
+                    slot=target.ram_slot, section_name="ram.03",
+                    bank_base=target.ram_bank2_base)
+        else:
+            # Split into bank $7E and bank $7F groups
+            bank_7e = [a for a in allocations if a.address < 0x7F0000]
+            bank_7f = [a for a in allocations if a.address >= 0x7F0000]
 
-        if bank_7e:
-            self._emit_ram_ramsection(bank_7e, bank=0x7E, slot=1,
-                                      section_name="ram.7E",
-                                      bank_base=0x7E0000)
+            if bank_7e:
+                self._emit_ram_ramsection(bank_7e, bank=0x7E, slot=1,
+                                          section_name="ram.7E",
+                                          bank_base=0x7E0000)
 
-        if bank_7f:
-            self._emit_ram_ramsection(bank_7f, bank=0x7F, slot=2,
-                                      section_name="ram.7F",
-                                      bank_base=0x7F0000)
+            if bank_7f:
+                self._emit_ram_ramsection(bank_7f, bank=0x7F, slot=2,
+                                          section_name="ram.7F",
+                                          bank_base=0x7F0000)
 
         self.emitter.emit_blank_line()
 

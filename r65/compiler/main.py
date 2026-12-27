@@ -71,11 +71,11 @@ def dump_ast(source: str, filename: str):
 
 
 def dump_hir(source: str, filename: str, cfg_options: list[str] = None,
-             include_paths: list[str] = None, packages=()):
+             include_paths: list[str] = None, packages=(), target=None):
     """Dump HIR."""
     hir_program = run_frontend(source, filename, cfg_options=cfg_options,
                                include_paths=include_paths, packages=packages,
-                               typecheck=False).hir_program
+                               typecheck=False, target=target).hir_program
 
     print(f"HIR for {filename}:")
     print("=" * 80)
@@ -94,10 +94,11 @@ def dump_hir(source: str, filename: str, cfg_options: list[str] = None,
 
 
 def dump_mir(source: str, filename: str, cfg_options: list[str] = None,
-             include_paths: list[str] = None, packages=()):
+             include_paths: list[str] = None, packages=(), target=None):
     """Dump MIR."""
     hir_program = run_frontend(source, filename, cfg_options=cfg_options,
-                               include_paths=include_paths, packages=packages).hir_program
+                               include_paths=include_paths, packages=packages,
+                               target=target).hir_program
     mir_builder = MIRBuilder()
     mir_program = mir_builder.build_program(hir_program)
 
@@ -179,7 +180,7 @@ class FrontendResult:
 
 def run_frontend(source: str, filename: str, cfg_options: list[str] = None,
                  include_paths: list[str] = None, typecheck: bool = True,
-                 log=None, packages=()) -> FrontendResult:
+                 log=None, packages=(), target=None) -> FrontendResult:
     """Parse, preprocess, expand macros, inject the built-in traits, build HIR
     and (unless `typecheck` is False) type check.
 
@@ -205,7 +206,8 @@ def run_frontend(source: str, filename: str, cfg_options: list[str] = None,
     log("  [2/9] Preprocessing...")
     included_files = []
     program = preprocess(program, filename, include_paths=include_paths,
-                         packages=packages, included_files=included_files)
+                         packages=packages, included_files=included_files,
+                         cfg_evaluator=cfg_evaluator)
 
     log("  [3/9] Expanding macros...")
     program = expand_macros(program)
@@ -214,7 +216,8 @@ def run_frontend(source: str, filename: str, cfg_options: list[str] = None,
     log("  [4/9] Building HIR...")
     # include_bytes! searches the package roots after -I, as include! does.
     builder = HIRBuilder(source_file=filename, cfg_evaluator=cfg_evaluator,
-                         include_paths=include_paths + [str(p.include_dir) for p in packages])
+                         include_paths=include_paths + [str(p.include_dir) for p in packages],
+                         target=target)
     hir_program = builder.build_program(program)
 
     typeck_warnings = []
@@ -284,7 +287,8 @@ def compile_source(source: str, filename: str, output_file: str = None,
                    lint: bool = False, lint_only: bool = False,
                    lint_allow: list[str] = None, lint_deny: list[str] = None,
                    lint_config_path: str = None, packages=(),
-                   depfile: str = None, depfile_extra=()):
+                   depfile: str = None, depfile_extra=(),
+                   target=None, link_objs=None):
     """Compile R65 source to WLA-DX assembly.
 
     Args:
@@ -322,7 +326,8 @@ def compile_source(source: str, filename: str, output_file: str = None,
             log(f"Compiling {filename}...")
         frontend = run_frontend(source, filename, cfg_options=cfg_options,
                                 include_paths=include_paths,
-                                log=log if verbose else None, packages=packages)
+                                log=log if verbose else None, packages=packages,
+                                target=target)
         hir_program = frontend.hir_program
 
         # Print HIR warnings
@@ -413,7 +418,8 @@ def compile_source(source: str, filename: str, output_file: str = None,
         assembly = codegen.generate(mir_program, output_file=None, opt_level=opt_level, debug=debug,
                                     disable_scratch_params=disable_scratch_params,
                                     disable_loop_promotion=disable_loop_promotion,
-                                    abi_model=abi_model)
+                                    abi_model=abi_model, target=target,
+                                    link_objs=link_objs)
 
         # Static stack-usage bound: walk the (acyclic) call graph and refuse
         # to write the ROM if the high-water mark exceeds the declared
@@ -521,7 +527,8 @@ def load_packages(source_file: str, cfg_options, manifest: str = None):
 
 
 def compile_string(source: str, filename: str = "<string>", abi_model=None,
-                   cfg_options: list[str] = None, include_paths: list[str] = None) -> str:
+                   cfg_options: list[str] = None, include_paths: list[str] = None,
+                   target=None, link_objs=None) -> str:
     """
     Simple compile function for tests - compiles and returns assembly string.
 
@@ -540,7 +547,7 @@ def compile_string(source: str, filename: str = "<string>", abi_model=None,
     mir_abi_kind = abi_model.kind if abi_model else ABIKind.DEFAULT
     hir_program = run_frontend(source, filename,
                                cfg_options=abi_cfg(cfg_options, mir_abi_kind),
-                               include_paths=include_paths).hir_program
+                               include_paths=include_paths, target=target).hir_program
     mir_builder = MIRBuilder(abi_kind=mir_abi_kind)
     mir_program = mir_builder.build_program(hir_program)
 
@@ -548,7 +555,8 @@ def compile_string(source: str, filename: str = "<string>", abi_model=None,
     RecursionChecker(mir_program).check()
 
     codegen = ProgramCodeGenerator()
-    assembly = codegen.generate(mir_program, abi_model=abi_model)
+    assembly = codegen.generate(mir_program, abi_model=abi_model, target=target,
+                                link_objs=link_objs)
 
     # Static stack-usage budget check — same gate as the CLI's step 9/9.
     # Runs after generate() so the codegen_*-populated fields are live.
@@ -659,6 +667,16 @@ examples:
     # Conditional compilation options
     cfg_group = parser.add_argument_group('conditional compilation options')
 
+    parser.add_argument('--target',
+                       choices=['snes', 'k2'],
+                       default='snes',
+                       help='Code-generation target (default: snes)')
+    parser.add_argument('--link-obj',
+                       action='append',
+                       dest='link_objs',
+                       metavar='PATH',
+                       help='Extra WLA-DX object to list in the generated .link file (repeatable)')
+
     cfg_group.add_argument('--cfg',
                          action='append',
                          dest='cfg_options',
@@ -727,12 +745,20 @@ examples:
         sys.exit(1)
 
     from r65.compiler.codegen.abi_model import abi_model_from_string
+    from r65.compiler.target import get_target
     abi_model = abi_model_from_string(args.abi)
+    try:
+        target = get_target(args.target)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
     try:
         cfg_options = abi_cfg(args.cfg_options, abi_model.kind)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)
+    if target.name == 'k2' and 'k2' not in (cfg_options or []):
+        cfg_options = list(cfg_options or []) + ['k2']
 
     try:
         packages, cfg_options, manifest_files = (
@@ -746,7 +772,8 @@ examples:
         sys.exit(1)
 
     frontend_opts = dict(cfg_options=cfg_options,
-                         include_paths=args.include_paths, packages=packages)
+                         include_paths=args.include_paths, packages=packages,
+                         target=target)
 
     try:
         if args.dump_tokens:
@@ -782,7 +809,8 @@ examples:
                        lint_allow=args.lint_allow, lint_deny=args.lint_deny,
                        lint_config_path=args.lint_config,
                        packages=packages, depfile=args.depfile,
-                       depfile_extra=manifest_files)
+                       depfile_extra=manifest_files,
+                       target=target, link_objs=args.link_objs)
 
     except Exception as e:
         # compile_source reports its own errors; this reports the dump and

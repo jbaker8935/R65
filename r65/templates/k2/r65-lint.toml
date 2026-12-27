@@ -1,0 +1,4 @@
+# R65 lint for a K2 project. SNES PPU rules do not apply.
+
+[lint]
+enable = ["L001", "L002", "L003", "L004", "L005", "L006", "L007", "L008", "L009"]

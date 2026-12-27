@@ -16,6 +16,7 @@ from r65.compiler.codegen.constants import (
     LOWRAM_START, LOWRAM_END, ZEROPAGE_END, RAM_START, RAM_END,
     WRAM_BANK2_START
 )
+from r65.compiler.target import SNES_TARGET, TargetDesc
 
 
 @dataclass
@@ -43,19 +44,18 @@ class MemoryAllocator:
     memory allocations with conflict detection.
     """
 
-    def __init__(self):
+    def __init__(self, target: Optional[TargetDesc] = None):
         """Initialize memory allocator."""
-        # Address ranges (from constants.py)
-        # Low RAM is $0000-$1FFF (8KB)
-        # - Zeropage ($0000-$00FF) uses direct page addressing
-        # - Rest of low RAM ($0100-$1FFF) uses absolute addressing
-        # - Stack can occupy any slice within low RAM
-        self.lowram_start = LOWRAM_START
-        self.lowram_end = LOWRAM_END
-        self.zeropage_end = ZEROPAGE_END
+        # Address ranges come from the compilation target. SNES matches
+        # the historical constants.py values so existing output is unchanged.
+        self.target = target or SNES_TARGET
+        self.lowram_start = self.target.lowram_start
+        self.lowram_end = self.target.lowram_end
+        self.zeropage_start = self.target.zeropage_start
+        self.zeropage_end = self.target.zeropage_end
 
-        self.ram_start = RAM_START
-        self.ram_end = RAM_END
+        self.ram_start = self.target.ram_start
+        self.ram_end = self.target.ram_end
 
         # Stack reservation (set via #[stack(lower, upper)])
         self.stack_lower: Optional[int] = None
@@ -76,6 +76,10 @@ class MemoryAllocator:
         # overlap: low RAM (zeropage and lowram share it), and WRAM above it.
         self._explicit_lowram: list = []
         self._explicit_ram: list = []
+
+        for lo, hi in self.target.reserved_dp:
+            for i in range(lo, hi + 1):
+                self.lowram_used.add(i)
 
     # ========================================================================
     # Size Calculation
@@ -123,7 +127,7 @@ class MemoryAllocator:
         Raises:
             Exception: If no contiguous block available
         """
-        addr = self.lowram_start  # Start at $0000
+        addr = self.zeropage_start
         while addr + size - 1 <= self.zeropage_end:
             # Check if all bytes in range are free (shared with low RAM)
             if all(i not in self.lowram_used for i in range(addr, addr + size)):
@@ -155,11 +159,12 @@ class MemoryAllocator:
             address = explicit_addr
             is_explicit = True
 
-            if address < 0 or address + size - 1 > self.zeropage_end:
+            if (address < self.zeropage_start
+                    or address + size - 1 > self.zeropage_end):
                 raise MemoryAllocationError(
                     f"Zero-page address ${address:02X} for '{symbol.name}' "
-                    f"out of range ($00-$FF)",
-                    source_loc=None
+                    f"out of range (${self.zeropage_start:02X}-${self.zeropage_end:02X})",
+                    source_loc=static_decl.source_loc
                 )
 
             self._warn_if_overlaps_stack("Zero-page", static_decl, address, size)
@@ -256,16 +261,9 @@ class MemoryAllocator:
                          "two views of the same bytes")
         claimed.append((address, end, static_decl))
 
-    @staticmethod
-    def _lowram_offset(address: int) -> Optional[int]:
-        """The low-RAM offset *address* reaches, or None: bank 0's
-        $0000-$1FFF, and its mirrors in banks $00-$3F, $80-$BF and $7E."""
-        bank, offset = address >> 16, address & 0xFFFF
-        if offset > LOWRAM_END:
-            return None
-        if bank & 0x7F <= 0x3F or bank == 0x7E:
-            return offset
-        return None
+    def _lowram_offset(self, address: int) -> Optional[int]:
+        """The low-RAM offset *address* reaches, or None."""
+        return self.target.lowram_offset(address)
 
     # ========================================================================
     # Low RAM Allocation (above zeropage, $0100-$1FFF for auto-allocation)
@@ -287,8 +285,7 @@ class MemoryAllocator:
         Raises:
             Exception: If no contiguous block available
         """
-        # Start auto-allocation after zeropage ($0100+)
-        addr = self.zeropage_end + 1
+        addr = self.target.lowram_auto_start
         while addr + size - 1 <= self.lowram_end:
             # Check if all bytes in range are free
             if all(i not in self.lowram_used for i in range(addr, addr + size)):
@@ -379,10 +376,10 @@ class MemoryAllocator:
             if address + size - 1 > self.ram_end:
                 raise MemoryAllocationError(f"Out of RAM space (need {size} bytes)", source_loc=None)
 
-            # Check if allocation would cross bank boundary at $7F0000
-            if address < WRAM_BANK2_START and address + size - 1 >= WRAM_BANK2_START:
-                # Would cross boundary - skip to bank $7F
-                address = WRAM_BANK2_START
+            # Check if allocation would cross a 64KB bank boundary
+            boundary = self.target.ram_bank2_base
+            if address < boundary and address + size - 1 >= boundary:
+                address = boundary
                 continue
 
             # Check for conflicts with existing allocations
@@ -427,11 +424,11 @@ class MemoryAllocator:
                     source_loc=None
                 )
 
-            # Check bank boundary crossing at $7F0000
-            if address < WRAM_BANK2_START and address + size - 1 >= WRAM_BANK2_START:
+            boundary = self.target.ram_bank2_base
+            if address < boundary and address + size - 1 >= boundary:
                 raise MemoryAllocationError(
                     f"RAM allocation '{symbol.name}' at ${address:06X} ({size} bytes) "
-                    f"crosses bank boundary at $7F0000",
+                    f"crosses bank boundary at ${boundary:06X}",
                     source_loc=None
                 )
             self._claim_explicit(self._explicit_ram, static_decl, address, size)
@@ -695,13 +692,9 @@ class MemoryAllocator:
 
     def get_bank(self, address: int) -> int:
         """Return the bank byte for an address."""
-        if address <= 0x1FFF:
-            return 0x00  # Low RAM mirrors in bank 0
-        if 0x7E0000 <= address <= 0x7FFFFF:
-            return (address >> 16) & 0xFF  # $7E or $7F
-        return 0x00  # Default to bank 0
+        return self.target.bank_of(address)
 
     def is_direct_page(self, address: int) -> bool:
         """True if address is in zeropage / direct page range."""
-        return 0 <= address <= self.zeropage_end
+        return self.zeropage_start <= address <= self.zeropage_end
 

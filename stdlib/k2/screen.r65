@@ -1,0 +1,115 @@
+// K2 80x60 memory text. Needs --target k2; the CRT has already taken over.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+
+include_asm!("k2/asm/k2_text.s")
+
+extern fn k2_text_init();
+extern fn k2_putc(c @ A: u8);
+extern fn k2_goto(x @ A: u8, y @ X: u16);
+extern fn k2_color(fg @ A: u8, bg @ X: u16);
+extern fn k2_clear();
+extern fn k2_wait_frame();
+
+extern static mut k2_frames: u16;
+
+const K2_BLACK: u8 = 0;
+const K2_CYAN: u8 = 1;
+const K2_ORANGE: u8 = 2;
+const K2_WHITE: u8 = 3;
+const K2_RED: u8 = 4;
+const K2_GREEN: u8 = 5;
+const K2_YELLOW: u8 = 6;
+const K2_BLUE: u8 = 7;
+const K2_GREY: u8 = 8;
+const K2_NAVY: u8 = 9;
+
+fn k2_puts(s: far *u8) {
+    loop {
+        let c: u8 = *s;
+        if c == 0 {
+            break;
+        }
+        k2_putc(c);
+        s = s + 1;
+    }
+}
+
+fn k2_print_u8(n @ A: u8) {
+    let mut v: u8 = n;
+    let mut d: u8 = 0;
+    loop {
+        if v < 100 {
+            break;
+        }
+        v = v - 100;
+        d++;
+    }
+    if d != 0 {
+        k2_putc('0' + d);
+    }
+    d = 0;
+    loop {
+        if v < 10 {
+            break;
+        }
+        v = v - 10;
+        d++;
+    }
+    if d != 0 || n >= 100 {
+        k2_putc('0' + d);
+    }
+    k2_putc('0' + v);
+}
+
+fn k2_print_u16(n @ A: u16) {
+    let mut rest: u16 = n;
+    let mut started: u8 = 0;
+    let mut d: u8 = 0;
+    loop {
+        if rest < 10000 { break; }
+        rest = rest - 10000;
+        d++;
+    }
+    if d != 0 { started = 1; k2_putc('0' + d); }
+    d = 0;
+    loop {
+        if rest < 1000 { break; }
+        rest = rest - 1000;
+        d++;
+    }
+    if d != 0 { started = 1; }
+    if started != 0 { k2_putc('0' + d); }
+    d = 0;
+    loop {
+        if rest < 100 { break; }
+        rest = rest - 100;
+        d++;
+    }
+    if d != 0 { started = 1; }
+    if started != 0 { k2_putc('0' + d); }
+    d = 0;
+    loop {
+        if rest < 10 { break; }
+        rest = rest - 10;
+        d++;
+    }
+    if d != 0 { started = 1; }
+    if started != 0 { k2_putc('0' + d); }
+    k2_putc('0' + (rest as u8));
+}
+
+fn k2_print_hex8(n @ A: u8) {
+    let hi: u8 = n >> 4;
+    let lo: u8 = n & 0x0F;
+    if hi < 10 {
+        k2_putc('0' + hi);
+    } else {
+        k2_putc('A' + (hi - 10));
+    }
+    if lo < 10 {
+        k2_putc('0' + lo);
+    } else {
+        k2_putc('A' + (lo - 10));
+    }
+}

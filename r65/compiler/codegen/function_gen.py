@@ -1019,6 +1019,17 @@ class FunctionCodeGenerator:
         Args:
             mir_func: MIR function
         """
+        # K2: the linked CRT has already switched to native m8/x16 and
+        # owns SEI/XCE/stack. Emitting that again would clobber S.
+        target = getattr(self.mem_alloc, 'target', None)
+        if target is not None and not target.emit_entry_setup:
+            from r65.compiler.typeck.processor_mode import ModeState
+            from r65.compiler.codegen.constants import M_FLAG, X_FLAG
+            # CRT leaves m8/x16. An m16 entry still needs REP #$20.
+            if mir_func.entry_m_mode == ModeState.M16:
+                self._emit_instr(Opcode.REP_IMMEDIATE, Immediate(M_FLAG))
+            return
+
         # Emit the mode switch sequence using raw assembly
         self.emitter.emit_raw("SEI")   # Disable interrupts
         self.emitter.emit_raw("CLC")   # Clear carry for XCE

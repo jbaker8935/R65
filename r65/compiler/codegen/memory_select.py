@@ -268,7 +268,11 @@ class MemoryOperationSelector(BaseSelector):
                 # STZ only supports 16-bit absolute addresses
                 not (dest_loc.kind == LocationKind.MEMORY and
                      dest_loc.memory_addr is not None and
-                     dest_loc.memory_addr > 0xFFFF)
+                     dest_loc.memory_addr > 0xFFFF) and
+                # Labels always assemble as long (no STZ.l). extern statics
+                # and ROM symbols hit this path.
+                not (dest_loc.kind == LocationKind.MEMORY and
+                     dest_loc.memory_label)
             )
             if can_use_stz:
                 self._emit_load_store('STZ', dest_loc)

@@ -144,18 +144,19 @@ impl U32 {
     /// The value is zero-extended to 32 bits; the result wraps on overflow.
     ///
     /// # Parameters
-    /// - `value` — amount to add (passed in `A`)
+    /// - `value` — amount to add (passed in `X`; `A` is clobbered by the far
+    ///   prologue, same as `from_u16`)
     ///
     /// # Example
     /// ```
     /// SCORE.add_u16(points);
     /// ```
     #[inline(always)]
-    fn add_u16(far *self, value @ A: u16) {
+    fn add_u16(far *self, value @ X: u16) {
         let s_lo: u16 = self.lo;
-        let r_lo: u16 = s_lo + A;
+        let r_lo: u16 = s_lo + X;
         let mut r_hi: u16 = self.hi;
-        if r_lo < A {
+        if r_lo < X {
             r_hi = r_hi + 1;
         }
         self.lo = r_lo;
@@ -167,13 +168,14 @@ impl U32 {
     /// The value is zero-extended to 32 bits; the result wraps on underflow.
     ///
     /// # Parameters
-    /// - `value` — amount to subtract (passed in `A`)
+    /// - `value` — amount to subtract (passed in `X`; `A` is clobbered by the
+    ///   far prologue, same as `from_u16`)
     #[inline(always)]
-    fn sub_u16(far *self, value @ A: u16) {
+    fn sub_u16(far *self, value @ X: u16) {
         let s_lo: u16 = self.lo;
-        let r_lo: u16 = s_lo - A;
+        let r_lo: u16 = s_lo - X;
         let mut r_hi: u16 = self.hi;
-        if s_lo < A {
+        if s_lo < X {
             r_hi = r_hi - 1;
         }
         self.lo = r_lo;
@@ -513,6 +515,30 @@ impl U32 {
         self.hi = ((q3 as u16) << 8) | (q2 as u16);
 
         A = remainder;
+        return A;
+    }
+
+    /// Software 32/8 divide for targets without the SNES hardware divider.
+    /// Sets `self` to the quotient and returns the remainder.
+    #[cfg(not(snes))]
+    fn div_u8(far *self, divisor @ X: u16) -> u8 {
+        if X == 0 {
+            self.lo = 0xFFFF;
+            self.hi = 0xFFFF;
+            A = 0;
+            return A;
+        }
+        let d: u16 = X;
+        let orig_lo: u16 = self.lo;
+        let orig_hi: u16 = self.hi;
+        self.div_u16(d);
+        let q_lo: u16 = self.lo;
+        let q_hi: u16 = self.hi;
+        self.mul_u16(d);
+        let rem: u16 = orig_lo - self.lo;
+        self.lo = q_lo;
+        self.hi = q_hi;
+        A = rem as u8;
         return A;
     }
 

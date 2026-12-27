@@ -18,7 +18,9 @@
 //! fn step() { V.from_i16(3 as i16); V *= F32_TWO; }
 //! ```
 //!
-//! See also `U32` (unsigned) and `I32` (signed integer).
+//! See also `U32` (unsigned) and `I32` (signed integer). On the K2, IEEE
+//! binary32 hardware is `include!("stdlib/k2/fpu.r65")` (`$F01E80`); this
+//! file stays Woz/Rankin so SNES programs keep the same constants.
 
 include!("math.r65")
 

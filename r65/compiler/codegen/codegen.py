@@ -116,7 +116,7 @@ class ProgramCodeGenerator:
                  opt_level: int = 1, debug: bool = False,
                  disable_scratch_params: bool = False,
                  disable_loop_promotion: bool = False,
-                 abi_model=None) -> str:
+                 abi_model=None, target=None, link_objs=None) -> str:
         """
         Generate WLA-DX assembly from MIR program.
 
@@ -126,14 +126,19 @@ class ProgramCodeGenerator:
             opt_level: Optimization level (0=none, 1=basic, 2=with implicit inlining)
             debug: Generate Mesen-compatible .dbg file (default False)
             abi_model: ABIModel instance (default: ABI_DEFAULT)
+            target: TargetDesc (default: SNES)
+            link_objs: extra object paths written into the .link file
 
         Returns:
             Generated assembly as string
         """
         from r65.compiler.codegen.abi_model import ABI_DEFAULT
+        from r65.compiler.target import SNES_TARGET
         if abi_model is None:
             abi_model = ABI_DEFAULT
         self.abi_model = abi_model
+        self.target = target or SNES_TARGET
+        self.link_objs = list(link_objs or [])
         # Initialize debug info collector if debug mode enabled
         if debug:
             self.debug_info = DebugInfoCollector()
@@ -413,12 +418,15 @@ class ProgramCodeGenerator:
             )
 
         # Emit memory map with calculated bank count and ROM type
-        rom_type = "hirom" if is_hirom else "lorom"
-        self.emitter.emit_memory_map(rom_type=rom_type, banks=rom_banks,
-                                     fastrom=is_fastrom)
+        if self.target.name == 'k2':
+            self.emitter.emit_k2_memory_map(banks=max(1, bank_count))
+        else:
+            rom_type = "hirom" if is_hirom else "lorom"
+            self.emitter.emit_memory_map(rom_type=rom_type, banks=rom_banks,
+                                         fastrom=is_fastrom)
 
         # Memory allocation
-        self.allocator = MemoryAllocator()
+        self.allocator = MemoryAllocator(self.target)
 
         # Set stack region from global #[stack(...)] attribute or use default
         if mir_program.stack_attr:
@@ -427,8 +435,8 @@ class ProgramCodeGenerator:
                 mir_program.stack_attr.upper
             )
         else:
-            # Default stack region: $0100-$01FF (256 bytes)
-            self.allocator.set_stack_region(DEFAULT_STACK_LOWER, DEFAULT_STACK_UPPER)
+            self.allocator.set_stack_region(
+                self.target.default_stack_lower, self.target.default_stack_upper)
 
         self.allocator.allocate_all(mir_program.statics)
 
@@ -556,6 +564,16 @@ class ProgramCodeGenerator:
             # ROM data is emitted before code by symbol_gen and can leave assembler in different bank
             self.emitter.emit_section_header(f"Bank {bank_num}")
             self.emitter.emit_bank_directive(bank_num)
+
+            if self.target.name == 'k2' and bank_num == 0:
+                from pathlib import Path
+                crt = (Path(__file__).resolve().parent.parent.parent.parent
+                       / "stdlib" / "k2" / "asm" / "k2_crt.s")
+                self.emitter.emit_directive(f'.INCLUDE "{crt}"')
+                entry = next((f.name for f in bank_functions if f.is_entry), None)
+                if entry and entry != 'main':
+                    self.emitter.emit_directive(f'main:')
+                    self.emitter.emit_directive(f'    JMP {entry}')
 
             # WLA-DX .INCLUDE pulls the asm file contents into the current bank/section
             for inc in asm_includes_by_bank.get(bank_num, []):
@@ -924,6 +942,8 @@ class ProgramCodeGenerator:
     def _program_needs_interrupt_vectors(self, mir_program: MIRProgram) -> bool:
         """True iff the program needs an SNES vector table (and a
         bank-0 placeholder handler for unused vectors)."""
+        if getattr(self, 'target', None) is not None and self.target.name == 'k2':
+            return False
         for func in mir_program.functions:
             if func.interrupt_attr is not None:
                 return True
@@ -968,6 +988,9 @@ class ProgramCodeGenerator:
             there: HiROM's trampolines, else the header; None when there
             is no header.
         """
+        if getattr(self, 'target', None) is not None and not self.target.emit_vectors:
+            return None
+
         # Find interrupt handlers
         handlers, reset_handler = self._find_vector_handlers(mir_program)
 
@@ -1124,6 +1147,8 @@ class ProgramCodeGenerator:
 
         with open(link_path, 'w') as f:
             f.write(f"[objects]\n{obj_path}\n")
+            for extra in getattr(self, 'link_objs', []) or []:
+                f.write(f"{extra}\n")
 
     # ========================================================================
     # Debug File Generation

@@ -1,0 +1,185 @@
+// K2 SD/FAT32. Needs --target k2; CRT has already taken over.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+// Error numbers and jump-table order from k2lib (MIT, Bill Massat).
+
+include_asm!("k2/asm/k2_file.s")
+include!("U32.r65")
+
+extern fn k2_fat_init() -> u8;
+extern fn k2_file_open(name @ X: u16) -> u8;
+extern fn k2_file_read();
+extern fn k2_file_close();
+extern fn k2_file_info();
+extern fn k2_card_begin() -> u8;
+extern fn k2_sector_read() -> u8;
+extern fn k2_sector_write() -> u8;
+extern fn k2_folder_list() -> u8;
+extern fn k2_load_byte(addr @ X: u16) -> u8;
+extern fn k2_store_byte(val @ A: u8, addr @ X: u16);
+extern fn k2_copy_to_bank0();
+extern fn k2_fill_bank0(val @ A: u8);
+
+extern static mut k2_param: [u8; 8];
+
+const K2_FILE_OK: u8 = 0;
+const K2_FILE_NO_CARD_DATA: u8 = 1;
+const K2_FILE_NO_VOLUME: u8 = 2;
+const K2_FILE_NOT_FAT32: u8 = 3;
+const K2_FILE_NOT_FOUND: u8 = 5;
+const K2_FILE_READ_ERROR: u8 = 6;
+const K2_FILE_TOO_BIG: u8 = 7;
+const K2_FILE_NOT_OPEN: u8 = 8;
+const K2_FILE_WRITE_ERROR: u8 = 10;
+const K2_FILE_CARD_FULL: u8 = 11;
+const K2_FILE_BAD_NAME: u8 = 12;
+const K2_FILE_LOCKED: u8 = 13;
+const K2_FILE_BUSY: u8 = 14;
+const K2_FILE_CARD: u8 = 0x10;
+
+const K2_NAME_MAX: u16 = 52;
+
+#[lowram]
+static mut K2_FNAME: [u8; 53];
+#[lowram]
+static mut K2_SD_LOADED: u8;
+#[lowram]
+static mut K2_LOAD_ERROR: u8;
+#[lowram]
+static mut K2_WRITING: u8;
+
+fn k2_copy_name(name: far *u8) -> u8 {
+    let mut i: u16 = 0;
+    loop {
+        if i == K2_NAME_MAX {
+            if name[i] != 0 {
+                return 0;
+            }
+            K2_FNAME[i] = 0;
+            return 1;
+        }
+        let c: u8 = name[i];
+        K2_FNAME[i] = c;
+        if c == 0 {
+            if i == 0 {
+                return 0;
+            }
+            return 1;
+        }
+        i++;
+    }
+}
+
+fn k2_open(name: far *u8) -> u8 {
+    K2_LOAD_ERROR = 0;
+    if K2_WRITING != 0 {
+        K2_LOAD_ERROR = K2_FILE_BUSY;
+        return K2_FILE_BUSY;
+    }
+    if K2_SD_LOADED == 0 {
+        return K2_FILE_NOT_OPEN;
+    }
+    if k2_copy_name(name) == 0 {
+        K2_LOAD_ERROR = K2_FILE_NOT_FOUND;
+        return K2_FILE_NOT_FOUND;
+    }
+    return k2_file_open(&K2_FNAME as *u8 as u16);
+}
+
+fn k2_read(dst: far *u8, len @ X: u16) -> u16 {
+    if K2_SD_LOADED == 0 {
+        return 0;
+    }
+    K2_LOAD_ERROR = 0;
+    k2_param[0] = dst as u8;
+    k2_param[1] = ((dst as u16) >> 8) as u8;
+    k2_param[2] = dst.bank_byte();
+    k2_param[3] = X as u8;
+    k2_param[4] = (X >> 8) as u8;
+    k2_param[5] = 0;
+    k2_file_read();
+    return (k2_param[3] as u16) | ((k2_param[4] as u16) << 8);
+}
+
+fn k2_close() {
+    if K2_SD_LOADED != 0 {
+        k2_file_close();
+    }
+}
+
+fn k2_file_size_lo() -> u16 {
+    if K2_SD_LOADED == 0 {
+        return 0;
+    }
+    k2_file_info();
+    return (k2_param[0] as u16) | ((k2_param[1] as u16) << 8);
+}
+
+fn k2_file_size_hi() -> u16 {
+    if K2_SD_LOADED == 0 {
+        return 0;
+    }
+    k2_file_info();
+    return (k2_param[2] as u16) | ((k2_param[3] as u16) << 8);
+}
+
+fn k2_file_size(dst: far *U32) {
+    if K2_SD_LOADED == 0 {
+        dst.lo = 0;
+        dst.hi = 0;
+        return;
+    }
+    k2_file_info();
+    dst.lo = (k2_param[0] as u16) | ((k2_param[1] as u16) << 8);
+    dst.hi = (k2_param[2] as u16) | ((k2_param[3] as u16) << 8);
+}
+
+fn k2_file_error() -> u8 {
+    if K2_SD_LOADED == 0 {
+        return K2_FILE_NOT_OPEN;
+    }
+    if K2_LOAD_ERROR != 0 {
+        return K2_LOAD_ERROR;
+    }
+    k2_file_info();
+    return k2_param[4];
+}
+
+fn k2_load_file(name: far *u8, dst: far *u8, max @ X: u16) -> u8 {
+    if k2_open(name) != 0 {
+        return 0;
+    }
+    let hi: u16 = k2_file_size_hi();
+    let size: u16 = k2_file_size_lo();
+    if hi != 0 {
+        K2_LOAD_ERROR = K2_FILE_TOO_BIG;
+        k2_close();
+        return 0;
+    }
+    if size > max {
+        K2_LOAD_ERROR = K2_FILE_TOO_BIG;
+        k2_close();
+        return 0;
+    }
+    let n: u16 = k2_read(dst, size);
+    k2_close();
+    if n == size {
+        return 1;
+    }
+    return 0;
+}
+
+fn k2_sd_init() -> u8 {
+    K2_LOAD_ERROR = 0;
+    K2_WRITING = 0;
+    let e: u8 = k2_fat_init();
+    if e == 0 {
+        K2_SD_LOADED = 1;
+    } else {
+        K2_SD_LOADED = 0;
+        K2_LOAD_ERROR = e;
+    }
+    return e;
+}
+
+include!("file_write.r65")

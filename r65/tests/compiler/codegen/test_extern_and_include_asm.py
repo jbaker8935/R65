@@ -158,6 +158,29 @@ def test_extern_static_mut_write(tmp_with_asm):
     assert "SCRATCH" in main_body
 
 
+def test_extern_static_store_zero_is_not_stz_long(tmp_with_asm):
+    """STZ has no long form; labeled extern statics always assemble long."""
+    d, src_path = tmp_with_asm
+    (d / "helpers.s").write_text(
+        '.RAMSECTION "ExtRam" BANK 0 SLOT 1\n'
+        'SCRATCH dsb 16\n'
+        '.ENDS\n'
+    )
+    asm = _compile(
+        '#[snesrom(name="T", lorom)]\n'
+        '#[stack(0x0100, 0x01FF)]\n'
+        'extern static mut SCRATCH: [u8; 16];\n'
+        'include_asm!("helpers.s");\n'
+        'fn main() { SCRATCH[5] = 0; }\n',
+        src_path,
+    )
+    assert "STZ.l" not in asm
+    assert "STZ.L" not in asm
+    main_idx = asm.find("main:")
+    main_body = asm[main_idx:]
+    assert "SCRATCH" in main_body
+
+
 def test_extern_fn_keeps_index_registers_unless_it_clobbers_them(tmp_with_asm):
     """An extern's #[clobbers(...)] is its whole contract: X live across a
     call to a bare extern is not saved, and is once the extern lists it."""

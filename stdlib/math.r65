@@ -8,8 +8,32 @@
 // Hardware registers used (defined in sneslib.r65, included below):
 //   WRMPYA, WRMPYB, RDMPYL, RDMPYH - Multiplication unit
 //   WRDIVL, WRDIVH, WRDIVB, RDDIVL, RDDIVH - Division unit
+// K2 integer math is at $F01E00 after MOVE_IO (16x16 mul, 16/16 div).
 
+#[cfg(snes)]
 include!("sneslib.r65")
+
+#[cfg(k2)]
+#[hw(0xF01E00)]
+static mut K2_MUL_A: u16;
+#[cfg(k2)]
+#[hw(0xF01E02)]
+static mut K2_MUL_B: u16;
+#[cfg(k2)]
+#[hw(0xF01E10)]
+static mut K2_MUL_LO: u16;
+#[cfg(k2)]
+#[hw(0xF01E04)]
+static mut K2_DIV_B: u16;
+#[cfg(k2)]
+#[hw(0xF01E06)]
+static mut K2_DIV_A: u16;
+#[cfg(k2)]
+#[hw(0xF01E14)]
+static mut K2_DIV_Q: u16;
+#[cfg(k2)]
+#[hw(0xF01E16)]
+static mut K2_DIV_R: u16;
 
 // ============================================================================
 // Multiplication Functions
@@ -96,7 +120,21 @@ fn mul16(multA @ A: u16, multB: u16) -> u16 {
 // Software 8x8 -> 16 unsigned multiply (widening)
 // Uses shift-and-add algorithm with 16-bit accumulation
 // Cycles: ~80-160 depending on operands
-#[cfg(not(snes))]
+#[cfg(k2)]
+fn mul8(multA @ A: u8, multB @ B: u8) -> u16 {
+    K2_MUL_A = multA as u16;
+    K2_MUL_B = multB as u16;
+    return K2_MUL_LO;
+}
+
+#[cfg(k2)]
+fn mul16(multA @ A: u16, multB: u16) -> u16 {
+    K2_MUL_A = multA;
+    K2_MUL_B = multB;
+    return K2_MUL_LO;
+}
+
+#[cfg(not(snes || k2))]
 fn mul8(multA @ A: u8, multB @ B: u8) -> u16 {
     let mut _multiplier: u8 = multB;
     let mut _multiplicand: u16 = multA as u16;
@@ -127,7 +165,7 @@ fn mul8(multA @ A: u8, multB @ B: u8) -> u16 {
 // Software 16x16 -> 16 unsigned multiply
 // Shift-and-add on full 16-bit operands
 // Cycles: ~300-600 depending on operands
-#[cfg(not(snes))]
+#[cfg(not(snes || k2))]
 fn mul16(multA @ A: u16, multB: u16) -> u16 {
     let mut _multiplicand: u16 = multA;
     let mut _multiplier: u16 = multB;
@@ -259,7 +297,47 @@ fn mod8(dividend @ A: u8, divisor @ X: u16) -> u8 {
 // Uses restoring division algorithm
 // Returns: quotient
 // Cycles: ~200-400
-#[cfg(not(snes))]
+#[cfg(k2)]
+fn div8(dividend @ A: u8, divisor @ X: u16) -> u8 {
+    if X == 0 {
+        return 0xFF;
+    }
+    K2_DIV_B = X;
+    K2_DIV_A = dividend as u16;
+    return K2_DIV_Q as u8;
+}
+
+#[cfg(k2)]
+fn div16(dividend @ A: u16, divisor: u8) -> u16 {
+    if divisor == 0 {
+        return 0xFFFF;
+    }
+    K2_DIV_B = divisor as u16;
+    K2_DIV_A = dividend;
+    return K2_DIV_Q;
+}
+
+#[cfg(k2)]
+fn mod16(dividend @ A: u16, divisor: u8) -> u16 {
+    if divisor == 0 {
+        return dividend;
+    }
+    K2_DIV_B = divisor as u16;
+    K2_DIV_A = dividend;
+    return K2_DIV_R;
+}
+
+#[cfg(k2)]
+fn mod8(dividend @ A: u8, divisor @ X: u16) -> u8 {
+    if X == 0 {
+        return dividend;
+    }
+    K2_DIV_B = X;
+    K2_DIV_A = dividend as u16;
+    return K2_DIV_R as u8;
+}
+
+#[cfg(not(snes || k2))]
 fn div8(dividend @ A: u8, divisor @ X: u16) -> u8 {
     // Handle division by zero - return 0xFF (max value)
     if divisor == 0 {
@@ -320,7 +398,7 @@ fn div8(dividend @ A: u8, divisor @ X: u16) -> u8 {
 
 // Software 8/8 -> 8 modulo
 // Uses division algorithm, returns remainder
-#[cfg(not(snes))]
+#[cfg(not(snes || k2))]
 fn mod_shift(dividend @ A: u8, divisor: u8) -> u8 {
     // Handle division by zero - return original dividend
     if divisor == 0 {

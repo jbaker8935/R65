@@ -1,0 +1,77 @@
+// P6: read HELLO.TXT and a multi-cluster file from the SD card.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/file.r65")
+
+static HELLO_NAME: [u8; 10] = "HELLO.TXT\0";
+static MISS_NAME: [u8; 9] = "NOPE.TXT\0";
+static BIG_NAME: [u8; 8] = "BIG.BIN\0";
+static OKMSG: [u8; 3] = "OK\0";
+static ERMSG: [u8; 3] = "ER\0";
+static MISSMSG: [u8; 5] = "MISS\0";
+static CLUSMSG: [u8; 5] = "CLUS\0";
+
+#[lowram]
+static mut BUF: [u8; 64];
+#[ram]
+static mut BIGBUF: [u8; 2000];
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    let e: u8 = k2_sd_init();
+    if e != 0 {
+        k2_puts(&ERMSG as far *u8);
+        k2_print_hex8(e);
+        loop {
+            k2_wait_frame();
+        }
+    }
+    k2_puts(&OKMSG as far *u8);
+    k2_putc(10);
+    if k2_open(&HELLO_NAME as far *u8) != 0 {
+        k2_puts(&ERMSG as far *u8);
+        k2_print_hex8(k2_file_error());
+        loop {
+            k2_wait_frame();
+        }
+    }
+    let n: u16 = k2_read(&BUF as far *u8, 64);
+    k2_close();
+    let mut i: u16 = 0;
+    loop {
+        if i >= n {
+            break;
+        }
+        let c: u8 = BUF[i];
+        if c == 0 {
+            break;
+        }
+        k2_putc(c);
+        i++;
+    }
+    k2_putc(10);
+    if k2_open(&MISS_NAME as far *u8) != 0 {
+        k2_puts(&MISSMSG as far *u8);
+        k2_putc(10);
+    }
+    if k2_open(&BIG_NAME as far *u8) != 0 {
+        k2_puts(&ERMSG as far *u8);
+        k2_print_hex8(k2_file_error());
+        loop {
+            k2_wait_frame();
+        }
+    }
+    let got: u16 = k2_read(&BIGBUF as far *u8, 2000);
+    k2_close();
+    if got == 2000 {
+        k2_puts(&CLUSMSG as far *u8);
+    }
+    loop {
+        k2_wait_frame();
+    }
+}

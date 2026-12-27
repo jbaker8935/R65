@@ -1,0 +1,72 @@
+// P8 demo: list the card, echo keys, mouse clicks, save a file.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/input.r65")
+include!("stdlib/k2/file.r65")
+
+static READY: [u8; 6] = "READY\0";
+static DIRMSG: [u8; 5] = "DIR \0";
+static SAVED: [u8; 6] = "SAVED\0";
+static OUTNAME: [u8; 8] = "OUT.TXT\0";
+static OUTDATA: [u8; 8] = "k2-demo\0";
+
+#[ram]
+static mut DIRBUF: [u8; 256];
+#[lowram]
+static mut DID_SAVE: u8;
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_input_init();
+    k2_mouse_show(1);
+    k2_goto(0, 0);
+    if k2_sd_init() == 0 {
+        let n: u16 = k2_load_dir(&DIRBUF as far *u8, 256);
+        k2_puts(&DIRMSG as far *u8);
+        if n != 0 {
+            let mut i: u16 = 0;
+            loop {
+                if i >= 12 {
+                    break;
+                }
+                let c: u8 = DIRBUF[i];
+                if c == 0 {
+                    break;
+                }
+                k2_putc(c);
+                i++;
+            }
+        }
+        k2_putc(10);
+    }
+    k2_puts(&READY as far *u8);
+    k2_goto(0, 2);
+    DID_SAVE = 0;
+    loop {
+        k2_wait_frame();
+        k2_input_update();
+        let c: u8 = k2_key_get();
+        if c >= 32 {
+            if c < 127 {
+                k2_putc(c);
+            }
+        }
+        if DID_SAVE == 0 {
+            if k2_mouse_clicked(K2_MOUSE_LEFT) != 0 {
+                if k2_save_file(&OUTNAME as far *u8, &OUTDATA as far *u8, 7) != 0 {
+                    k2_goto(0, 4);
+                    k2_puts(&SAVED as far *u8);
+                    k2_putc(' ');
+                    k2_print_u16(k2_mouse_x());
+                    k2_putc(',');
+                    k2_print_u16(k2_mouse_y());
+                    DID_SAVE = 1;
+                }
+            }
+        }
+    }
+}

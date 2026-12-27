@@ -161,8 +161,9 @@ impl_const: CONST IDENT ":" type_expr "=" initializer_expr ";"
 // Type alias
 type_alias: doc_comment* TYPE IDENT "=" type_expr ";"
 
-// Include statement
-include_stmt: INCLUDE "!" "(" STRING ")"
+// Include statement. `#[cfg(...)] include!("...")` is dropped in the preprocessor
+// when the condition is false, so a SNES-only file is not pulled into a K2 build.
+include_stmt: attribute* INCLUDE "!" "(" STRING ")"
 
 // Include assembly file - emits a WLA-DX .INCLUDE directive at this position
 // The asm file inherits the surrounding bank/section

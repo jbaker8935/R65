@@ -1966,7 +1966,9 @@ class InstructionSelector:
         """
         from r65.compiler.codegen.asm_nodes import BlockMove
 
-        is_wram = base_addr >= WRAM_BANK_START
+        target = getattr(self.mem_alloc, 'target', None)
+        is_wram = (target.is_wram(base_addr) if target is not None
+                   else base_addr >= WRAM_BANK_START)
 
         # Seed first byte with zero (the caller put A in m8)
         if is_wram:
@@ -1978,7 +1980,9 @@ class InstructionSelector:
             self.emitter.emit_instr(Opcode.STZ_ABSOLUTE, Address(base_addr), "Seed zero byte")
 
         # Determine bank
-        if base_addr >= WRAM_BANK2_START:
+        if target is not None:
+            bank = target.bank_of(base_addr)
+        elif base_addr >= WRAM_BANK2_START:
             bank = WRAM_BANK2
         elif base_addr >= WRAM_BANK_START:
             bank = WRAM_BANK
@@ -2036,7 +2040,9 @@ class InstructionSelector:
         self.emitter.emit_comment(f"Fill {count} x {element_size}B elements with #{fill_value}")
 
         base_addr = dest_loc.memory_addr if dest_loc.kind == LocationKind.MEMORY else dest_loc.scratch_addr
-        is_wram = base_addr >= WRAM_BANK_START
+        target = getattr(self.mem_alloc, 'target', None)
+        is_wram = (target.is_wram(base_addr) if target is not None
+                   else base_addr >= WRAM_BANK_START)
 
         # Byte stores and the MVN seed need m8; word fills switch to m16
         # and come back.
@@ -2132,7 +2138,10 @@ class InstructionSelector:
         # the owning function (same ROM bank) by codegen, so a hardcoded
         # bank would be wrong whenever the function isn't in bank 0.
         dest_addr = dest_loc.memory_addr
-        if dest_addr >= WRAM_BANK2_START:
+        target = getattr(self.mem_alloc, 'target', None)
+        if target is not None:
+            dest_bank = target.bank_of(dest_addr)
+        elif dest_addr >= WRAM_BANK2_START:
             dest_bank = WRAM_BANK2
         elif dest_addr >= WRAM_BANK_START:
             dest_bank = WRAM_BANK
@@ -2193,6 +2202,9 @@ class InstructionSelector:
         src_addr = src_loc.memory_addr
 
         def bank_of(addr):
+            target = getattr(self.mem_alloc, 'target', None)
+            if target is not None:
+                return target.bank_of(addr)
             if addr >= WRAM_BANK2_START:
                 return WRAM_BANK2
             if addr >= WRAM_BANK_START:

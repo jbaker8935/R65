@@ -1,0 +1,25 @@
+// K2 start-of-frame hook and timer registers (flat I/O).
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+// The CRT owns IRQ. Install a near m8/x16 routine with k2_set_irq; it runs
+// after the frame counter bumps. #[interrupt] stays invalid on k2.
+
+extern fn k2_set_irq(addr @ X: u16);
+extern static mut k2_irq_hook: u16;
+
+#[hw(0xF01650)]
+static mut K2_T0_CTRL: u8;
+#[hw(0xF01651)]
+static mut K2_T0_VAL: u8;
+#[hw(0xF01652)]
+static mut K2_T0_VAL_MID: u8;
+#[hw(0xF01653)]
+static mut K2_T0_VAL_HI: u8;
+#[hw(0xF01654)]
+static mut K2_T0_CMP: u8;
+#[hw(0xF01655)]
+static mut K2_T0_CMP_MID: u8;
+#[hw(0xF01656)]
+static mut K2_T0_CMP_HI: u8;
+#[hw(0xF01658)]
+static mut K2_T1_CTRL: u8;

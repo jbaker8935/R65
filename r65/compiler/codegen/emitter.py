@@ -677,6 +677,35 @@ class AssemblyEmitter:
         self.data_bank = 0x80 if fastrom else 0x00
         self.code_bank = self.rom_base
 
+    def emit_k2_memory_map(self, banks: int = 1):
+        """WLA-DX memory map for a K2 PGZ: code at $2000, 40 KB per bank.
+
+        Bank *n* is PBR *n*, loaded at ``$n0000+$2000``. v1 programs use one
+        bank; extra banks are extra PGZ chunks (see ``pack_pgz``).
+        """
+        if banks < 1:
+            banks = 1
+        self.emit_section_header("Memory Map (K2)")
+        self.emit_directive(".MEMORYMAP")
+        self.emit_directive("    DEFAULTSLOT 0")
+        self.emit_directive("    SLOTSIZE $A000")
+        self.emit_directive("    SLOT 0 $2000")
+        self.emit_directive("    SLOT 1 $0000 SIZE $2000  ; low RAM / stack")
+        self.emit_directive("    SLOT 2 $C000 SIZE $2000  ; library BSS")
+        self.emit_directive("    SLOT 3 $0000 SIZE $10000 ; far RAM banks")
+        self.emit_directive(".ENDME")
+        self.emit_blank_line()
+        self.emit_directive(".ROMBANKMAP")
+        self.emit_directive(f"    BANKSTOTAL {banks}")
+        self.emit_directive("    BANKSIZE $A000")
+        self.emit_directive(f"    BANKS {banks}")
+        self.emit_directive(".ENDRO")
+        self.emit_blank_line()
+        self.rom_base = 0x00
+        self.fastrom = False
+        self.data_bank = 0x00
+        self.code_bank = 0x00
+
     def data_bank_load(self) -> list:
         """(opcode, operand) pairs that set DBR to the data bank without
         touching a register: PHK/PLB when the code runs in the data bank,

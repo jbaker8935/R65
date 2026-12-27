@@ -12,7 +12,7 @@ package roots, which is an error when two packages provide it.
 """
 
 from pathlib import Path
-from typing import Set, List, Optional, Sequence
+from typing import Set, List, Optional, Sequence, Any
 from dataclasses import dataclass
 
 from r65.compiler.frontend import ast
@@ -48,7 +48,7 @@ class Preprocessor:
     """
 
     def __init__(self, source_file: str, include_paths: List[str] = None,
-                 packages: Sequence[PackageRoot] = ()):
+                 packages: Sequence[PackageRoot] = (), cfg_evaluator: Any = None):
         """
         Initialize preprocessor.
 
@@ -65,6 +65,7 @@ class Preprocessor:
         self.include_paths = list(dict.fromkeys(Path(p).resolve() for p in (include_paths or [])))
         self.packages = [_absolute(p) for p in packages]
         self._packages_by_name = {p.name: p for p in self.packages}
+        self.cfg_evaluator = cfg_evaluator
         # The bank directive in force at the end of the items emitted so
         # far (None: the default, bank 0), restored after an include.
         self._bank: Optional[ast.BankDirective] = None
@@ -114,6 +115,8 @@ class Preprocessor:
 
         for item in items:
             if isinstance(item, ast.IncludeStmt):
+                if not self._cfg_allows(item):
+                    continue
                 # Expand this include. A bank directive inside it is scoped
                 # to it: the includer's bank is restored after the spliced
                 # items, so an included file cannot rebank what follows.
@@ -133,6 +136,25 @@ class Preprocessor:
                 result.append(item)
 
         return result
+
+    def _cfg_allows(self, item: ast.IncludeStmt) -> bool:
+        """True unless a #[cfg(...)] on the include evaluates false."""
+        attrs = getattr(item, 'attributes', None) or []
+        cfg_attrs = [a for a in attrs if getattr(a, 'name', None) == 'cfg']
+        if not cfg_attrs:
+            return True
+        evaluator = self.cfg_evaluator
+        if evaluator is None:
+            from r65.compiler.hir.cfg import CfgEvaluator
+            evaluator = CfgEvaluator(set(), {})
+        for attr in cfg_attrs:
+            args = getattr(attr, 'args', None) or []
+            if not args:
+                continue
+            cond = getattr(args[0], 'value', None)
+            if cond is not None and evaluator.evaluate(cond):
+                return True
+        return False
 
     def _resolve_include_path(self, include_path: str, base_dir: Path,
                               source_loc=None) -> Optional[Path]:
@@ -269,7 +291,8 @@ def _absolute(package: PackageRoot) -> PackageRoot:
 
 def preprocess(program: ast.Program, source_file: str, include_paths: List[str] = None,
                packages: Sequence[PackageRoot] = (),
-               included_files: Optional[List[Path]] = None) -> ast.Program:
+               included_files: Optional[List[Path]] = None,
+               cfg_evaluator: Any = None) -> ast.Program:
     """
     Preprocess an AST program by expanding include! statements.
 
@@ -286,7 +309,8 @@ def preprocess(program: ast.Program, source_file: str, include_paths: List[str] 
     Raises:
         PreprocessorError: If an include fails (file not found, circular, etc.)
     """
-    preprocessor = Preprocessor(source_file, include_paths=include_paths, packages=packages)
+    preprocessor = Preprocessor(source_file, include_paths=include_paths,
+                                packages=packages, cfg_evaluator=cfg_evaluator)
     result = preprocessor.preprocess(program)
     if included_files is not None:
         included_files.extend(preprocessor.included_order)

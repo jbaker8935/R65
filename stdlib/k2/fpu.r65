@@ -1,0 +1,89 @@
+// K2 IEEE binary32 FPU at $F01E80 (Core2x). Woz-format F32 stays software.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+// Layout: A $80-$83, B $84-$87, command $88 (1 add, 2 sub, 3 mul, 4 div),
+// result $8C-$8F, little-endian IEEE-754 binary32.
+
+#[hw(0xF01E80)]
+static mut K2_FPU_A0: u8;
+#[hw(0xF01E81)]
+static mut K2_FPU_A1: u8;
+#[hw(0xF01E82)]
+static mut K2_FPU_A2: u8;
+#[hw(0xF01E83)]
+static mut K2_FPU_A3: u8;
+#[hw(0xF01E84)]
+static mut K2_FPU_B0: u8;
+#[hw(0xF01E85)]
+static mut K2_FPU_B1: u8;
+#[hw(0xF01E86)]
+static mut K2_FPU_B2: u8;
+#[hw(0xF01E87)]
+static mut K2_FPU_B3: u8;
+#[hw(0xF01E88)]
+static mut K2_FPU_CMD: u8;
+#[hw(0xF01E8C)]
+static mut K2_FPU_R0: u8;
+#[hw(0xF01E8D)]
+static mut K2_FPU_R1: u8;
+#[hw(0xF01E8E)]
+static mut K2_FPU_R2: u8;
+#[hw(0xF01E8F)]
+static mut K2_FPU_R3: u8;
+
+const K2_FPU_ADD: u8 = 1;
+const K2_FPU_SUB: u8 = 2;
+const K2_FPU_MUL: u8 = 3;
+const K2_FPU_DIV: u8 = 4;
+
+fn k2_fpu_set_a(b0 @ A: u8, b1: u8, b2: u8, b3: u8) {
+    K2_FPU_A0 = b0;
+    K2_FPU_A1 = b1;
+    K2_FPU_A2 = b2;
+    K2_FPU_A3 = b3;
+}
+
+fn k2_fpu_set_b(b0 @ A: u8, b1: u8, b2: u8, b3: u8) {
+    K2_FPU_B0 = b0;
+    K2_FPU_B1 = b1;
+    K2_FPU_B2 = b2;
+    K2_FPU_B3 = b3;
+}
+
+fn k2_fpu_run(cmd @ A: u8) {
+    K2_FPU_CMD = cmd;
+}
+
+fn k2_fpu_result_eq(b0 @ A: u8, b1: u8, b2: u8, b3: u8) -> u8 {
+    if K2_FPU_R0 != b0 {
+        return 0;
+    }
+    if K2_FPU_R1 != b1 {
+        return 0;
+    }
+    if K2_FPU_R2 != b2 {
+        return 0;
+    }
+    if K2_FPU_R3 != b3 {
+        return 0;
+    }
+    return 1;
+}
+
+/// IEEE binary32 add/sub/mul/div through the Core2x FPU.
+/// `a`, `b`, and `r` each address four little-endian bytes.
+fn k2_ieee_op(op @ A: u8, a: far *u8, b: far *u8, r: far *u8) {
+    K2_FPU_A0 = a[0];
+    K2_FPU_A1 = a[1];
+    K2_FPU_A2 = a[2];
+    K2_FPU_A3 = a[3];
+    K2_FPU_B0 = b[0];
+    K2_FPU_B1 = b[1];
+    K2_FPU_B2 = b[2];
+    K2_FPU_B3 = b[3];
+    K2_FPU_CMD = op;
+    r[0] = K2_FPU_R0;
+    r[1] = K2_FPU_R1;
+    r[2] = K2_FPU_R2;
+    r[3] = K2_FPU_R3;
+}

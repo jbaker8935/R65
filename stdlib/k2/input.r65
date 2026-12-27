@@ -1,0 +1,781 @@
+// K2 keyboard, joystick and PS/2 mouse. Needs --target k2.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+// Scan codes, optical FIFO and one-byte-late PS/2 from k2lib (MIT, Bill Massat /
+// Core2Test). Built-in keyboard: while STATUS bit 0 is clear, 16 reads give 8
+// pairs of row header and key bits. Down and Right are bit 0 of the headers
+// of rows 0 and 6.
+
+// ---- I/O (flat, after MOVE_IO) ----
+#[hw(0xF01DC0)]
+static mut KEY_DATA: u8;
+#[hw(0xF01DC1)]
+static mut KEY_STATUS: u8;
+#[hw(0xF01640)]
+static mut PS2_CTRL: u8;
+#[hw(0xF01641)]
+static mut PS2_OUT: u8;
+#[hw(0xF01642)]
+static mut PS2_DATA0: u8;
+#[hw(0xF01643)]
+static mut PS2_DATA1: u8;
+#[hw(0xF01644)]
+static mut PS2_STATUS: u8;
+#[hw(0xF01C00)]
+static mut JOY0: u8;
+#[hw(0xF01C01)]
+static mut JOY1: u8;
+#[hw(0xF01C02)]
+static mut JOY0_DDR: u8;
+#[hw(0xF01C03)]
+static mut JOY1_DDR: u8;
+#[hw(0xF016E0)]
+static mut MOUSE_CTRL: u8;
+#[hw(0xF016E2)]
+static mut MOUSE_XL: u8;
+#[hw(0xF016E3)]
+static mut MOUSE_XH: u8;
+#[hw(0xF016E4)]
+static mut MOUSE_YL: u8;
+#[hw(0xF016E5)]
+static mut MOUSE_YH: u8;
+
+const K2_CH_BACKSPACE: u8 = 8;
+const K2_CH_TAB: u8 = 9;
+const K2_CH_RETURN: u8 = 13;
+const K2_CH_STOP: u8 = 27;
+const K2_CH_DELETE: u8 = 127;
+const K2_CH_UP: u8 = 0x80;
+const K2_CH_DOWN: u8 = 0x81;
+const K2_CH_LEFT: u8 = 0x82;
+const K2_CH_RIGHT: u8 = 0x83;
+const K2_CH_HOME: u8 = 0x84;
+const K2_CH_F1: u8 = 0x85;
+const K2_CH_F2: u8 = 0x86;
+const K2_CH_F3: u8 = 0x87;
+const K2_CH_F4: u8 = 0x88;
+const K2_CH_F5: u8 = 0x89;
+const K2_CH_F6: u8 = 0x8A;
+const K2_CH_F7: u8 = 0x8B;
+const K2_CH_F8: u8 = 0x8C;
+
+const K2_KEY_DELETE: u8 = 0;
+const K2_KEY_RETURN: u8 = 1;
+const K2_KEY_LEFT: u8 = 2;
+const K2_KEY_F7: u8 = 3;
+const K2_KEY_F1: u8 = 4;
+const K2_KEY_F3: u8 = 5;
+const K2_KEY_F5: u8 = 6;
+const K2_KEY_UP: u8 = 7;
+const K2_KEY_LSHIFT: u8 = 15;
+const K2_KEY_CAPS: u8 = 43;
+const K2_KEY_RSHIFT: u8 = 52;
+const K2_KEY_CTRL: u8 = 58;
+const K2_KEY_BACKSLASH: u8 = 66;
+const K2_KEY_COUNT: u8 = 72;
+
+const K2_JOY_UP: u8 = 1;
+const K2_JOY_DOWN: u8 = 2;
+const K2_JOY_LEFT: u8 = 4;
+const K2_JOY_RIGHT: u8 = 8;
+const K2_JOY_BUTTON0: u8 = 16;
+const K2_JOY_BUTTON1: u8 = 32;
+const K2_JOY_BUTTON2: u8 = 64;
+
+const K2_MOUSE_LEFT: u8 = 1;
+const K2_MOUSE_RIGHT: u8 = 2;
+const K2_MOUSE_MIDDLE: u8 = 4;
+
+const KEY_QUEUE: u8 = 16;
+const NO_KEY: u8 = 0xFF;
+const NO_MOUSE: u8 = 0xFF;
+
+static BIT: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+static KEY_PLAIN: [u8; 72] = [
+    127, 13, 0x82, 0x8B, 0x85, 0x87, 0x89, 0x80,
+    '3', 'w', 'a', '4', 'z', 's', 'e', 0,
+    '5', 'r', 'd', '6', 'c', 'f', 't', 'x',
+    '7', 'y', 'g', '8', 'b', 'h', 'u', 'v',
+    '9', 'i', 'j', '0', 'm', 'k', 'o', 'n',
+    '-', 'p', 'l', 0, '.', ';', '[', ',',
+    '=', ']', 39, 0x84, 0, 0, 9, '/',
+    '1', 8, 0, '2', ' ', 0, 'q', 27,
+    0x81, 0x83,
+    '\\', '`', 0x86, 0x88, 0x8A, 0x8C
+];
+
+static KEY_SHIFT: [u8; 43] = "3#4$5%6^7&8*9(0)-_.>;:[{,<=+]}'\"/?1!2@\\|`~\0";
+
+// PS/2 set 2. 0xFF = none.
+static PS2_KEYS: [u8; 132] = [
+    0xFF, 0xFF, 0xFF, 6, 5, 4, 68, 0xFF,
+    0xFF, 0xFF, 71, 70, 69, 54, 67, 0xFF,
+    0xFF, 53, 15, 0xFF, 58, 62, 56, 0xFF,
+    0xFF, 0xFF, 12, 13, 10, 9, 59, 0xFF,
+    0xFF, 20, 23, 18, 14, 11, 8, 0xFF,
+    0xFF, 60, 31, 21, 22, 17, 16, 0xFF,
+    0xFF, 39, 28, 29, 26, 25, 19, 0xFF,
+    0xFF, 0xFF, 36, 34, 30, 24, 27, 0xFF,
+    0xFF, 47, 37, 33, 38, 35, 32, 0xFF,
+    0xFF, 44, 55, 42, 45, 41, 40, 0xFF,
+    0xFF, 0xFF, 50, 0xFF, 46, 48, 0xFF, 0xFF,
+    43, 52, 1, 49, 0xFF, 66, 0xFF, 0xFF,
+    0xFF, 66, 0xFF, 0xFF, 0xFF, 0xFF, 57, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 63, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 3
+];
+
+static PS2_PAD: [u8; 21] = [
+    '1', 0, '4', '7', 0, 0, 0, '0', '.', '2', '5', '6', '8', 0, 0, 0, '+', '3', '-', '*', '9'
+];
+
+#[lowram]
+static mut KEY_NOW: [u8; 9];
+#[lowram]
+static mut KEY_OPTICAL: [u8; 9];
+#[lowram]
+static mut KEY_PS2: [u8; 9];
+#[lowram]
+static mut KEY_Q: [u8; 16];
+#[lowram]
+static mut KEY_HEAD: u8;
+#[lowram]
+static mut KEY_COUNT: u8;
+#[lowram]
+static mut KEY_CAPS: u8;
+#[lowram]
+static mut JOY_NOW: [u8; 2];
+#[lowram]
+static mut PS2_PREFIX: u8;
+#[lowram]
+static mut PS2_SKIP: u8;
+#[lowram]
+static mut PS2_PAD_HELD: u8;
+#[lowram]
+static mut PS2_LAST: [u8; 2];
+#[lowram]
+static mut PS2_LATE: [u8; 2];
+#[lowram]
+static mut PS2_KEYBOARD: [u8; 2];
+#[lowram]
+static mut PS2_WAIT: u8;
+#[lowram]
+static mut MOUSE_PACKET: [u8; 3];
+#[lowram]
+static mut MOUSE_COUNT: u8;
+#[lowram]
+static mut MOUSE_IDLE: u8;
+#[lowram]
+static mut K2_MOUSE_X: u16;
+#[lowram]
+static mut K2_MOUSE_Y: u16;
+#[lowram]
+static mut K2_MOUSE_NOW: u8;
+#[lowram]
+static mut K2_MOUSE_NEW: u8;
+#[lowram]
+static mut K2_MOUSE_CHANNEL: u8;
+
+#[inline(always)]
+fn k2_key_down(key @ A: u8) -> u8 {
+    if key >= K2_KEY_COUNT {
+        return 0;
+    }
+    if (KEY_NOW[key >> 3] & BIT[key & 7]) != 0 {
+        return 1;
+    }
+    return 0;
+}
+
+#[inline(always)]
+fn k2_key_put(c @ A: u8) {
+    if KEY_COUNT < KEY_QUEUE {
+        let at: u8 = (KEY_HEAD + KEY_COUNT) & (KEY_QUEUE - 1);
+        KEY_Q[at] = c;
+        KEY_COUNT++;
+    }
+}
+
+fn k2_key_pressed(key @ A: u8) {
+    if key == K2_KEY_CAPS {
+        if KEY_CAPS != 0 {
+            KEY_CAPS = 0;
+        } else {
+            KEY_CAPS = 1;
+        }
+    }
+    let mut c: u8 = KEY_PLAIN[key];
+    if c == 0 {
+        return;
+    }
+    let mut shift: u8 = 0;
+    if k2_key_down(K2_KEY_LSHIFT) != 0 {
+        shift = 1;
+    }
+    if k2_key_down(K2_KEY_RSHIFT) != 0 {
+        shift = 1;
+    }
+    if c >= 'a' {
+        if c <= 'z' {
+            if k2_key_down(K2_KEY_CTRL) != 0 {
+                c = c & 0x1F;
+            } else if shift != KEY_CAPS {
+                c = c - 32;
+            }
+            k2_key_put(c);
+            return;
+        }
+    }
+    if shift != 0 {
+        if c >= K2_CH_F1 {
+            if key < K2_KEY_BACKSLASH {
+                c++;
+            }
+        } else {
+            let mut i: u8 = 0;
+            loop {
+                let p: u8 = KEY_SHIFT[i];
+                if p == 0 {
+                    break;
+                }
+                if p == c {
+                    c = KEY_SHIFT[i + 1];
+                    break;
+                }
+                i = i + 2;
+            }
+        }
+    }
+    k2_key_put(c);
+}
+
+fn k2_ps2_reset() {
+    PS2_PREFIX = 0;
+    PS2_SKIP = 0;
+    PS2_PAD_HELD = 0;
+    let mut i: u8 = 0;
+    loop {
+        if i == 9 {
+            break;
+        }
+        KEY_PS2[i] = 0;
+        KEY_NOW[i] = KEY_OPTICAL[i];
+        i++;
+    }
+}
+
+fn k2_ps2_code(code @ A: u8) {
+    if PS2_SKIP != 0 {
+        PS2_SKIP--;
+        return;
+    }
+    if code == 0xE0 {
+        PS2_PREFIX = PS2_PREFIX | 1;
+        return;
+    }
+    if code == 0xF0 {
+        PS2_PREFIX = PS2_PREFIX | 2;
+        return;
+    }
+    if code == 0xE1 {
+        PS2_SKIP = 7;
+        return;
+    }
+    if code == 0xAA {
+        k2_ps2_reset();
+        return;
+    }
+    if code == 0 {
+        k2_ps2_reset();
+        return;
+    }
+    if code == 0xFF {
+        k2_ps2_reset();
+        return;
+    }
+
+    let extended: u8 = PS2_PREFIX & 1;
+    let up: u8 = PS2_PREFIX & 2;
+    PS2_PREFIX = 0;
+
+    let mut key: u8 = NO_KEY;
+    if extended != 0 {
+        if code == 0x11 {
+            key = 53;
+        } else if code == 0x14 {
+            key = K2_KEY_CTRL;
+        } else if code == 0x1F {
+            key = 61;
+        } else if code == 0x27 {
+            key = 61;
+        } else if code == 0x4A {
+            key = 55;
+        } else if code == 0x5A {
+            key = K2_KEY_RETURN;
+        } else if code == 0x6B {
+            key = K2_KEY_LEFT;
+        } else if code == 0x6C {
+            key = 51;
+        } else if code == 0x71 {
+            key = K2_KEY_DELETE;
+        } else if code == 0x72 {
+            key = 64;
+        } else if code == 0x74 {
+            key = 65;
+        } else if code == 0x75 {
+            key = K2_KEY_UP;
+        }
+    } else if code >= 0x69 {
+        if code <= 0x7D {
+            let pad: u8 = PS2_PAD[code - 0x69];
+            if pad != 0 {
+                if up != 0 {
+                    PS2_PAD_HELD = 0;
+                } else if PS2_PAD_HELD != code {
+                    PS2_PAD_HELD = code;
+                    k2_key_put(pad);
+                }
+                return;
+            }
+        }
+        if code < 0x84 {
+            key = PS2_KEYS[code];
+        }
+    } else if code < 0x84 {
+        key = PS2_KEYS[code];
+    }
+
+    if key == NO_KEY {
+        return;
+    }
+    let row: u8 = key >> 3;
+    let bit: u8 = BIT[key & 7];
+    if up != 0 {
+        KEY_PS2[row] = KEY_PS2[row] & ~bit;
+        if (KEY_OPTICAL[row] & bit) == 0 {
+            KEY_NOW[row] = KEY_NOW[row] & ~bit;
+        }
+    } else {
+        KEY_PS2[row] = KEY_PS2[row] | bit;
+        if (KEY_NOW[row] & bit) == 0 {
+            KEY_NOW[row] = KEY_NOW[row] | bit;
+            k2_key_pressed(key);
+        }
+    }
+}
+
+fn k2_mouse_place(x: u16, y: u16) {
+    let mut px: u16 = x;
+    let mut py: u16 = y;
+    if px > 639 {
+        px = 639;
+    }
+    if py > 479 {
+        py = 479;
+    }
+    K2_MOUSE_X = px;
+    K2_MOUSE_Y = py;
+    MOUSE_XL = (px & 0xFF) as u8;
+    MOUSE_XH = (px >> 8) as u8;
+    MOUSE_YL = (py & 0xFF) as u8;
+    MOUSE_YH = (py >> 8) as u8;
+}
+
+fn k2_mouse_byte(v @ A: u8) {
+    MOUSE_IDLE = 0;
+    if MOUSE_COUNT == 0 {
+        if (v & 8) == 0 {
+            return;
+        }
+        if v == 0xFA {
+            return;
+        }
+        if v == 0xFE {
+            return;
+        }
+    }
+    MOUSE_PACKET[MOUSE_COUNT] = v;
+    MOUSE_COUNT++;
+    if MOUSE_COUNT < 3 {
+        return;
+    }
+    MOUSE_COUNT = 0;
+    let head: u8 = MOUSE_PACKET[0];
+    K2_MOUSE_NEW = K2_MOUSE_NEW | (head & 7 & ~K2_MOUSE_NOW);
+    K2_MOUSE_NOW = head & 7;
+    if (head & 0xC0) != 0 {
+        return;
+    }
+    let mut mx: u16 = K2_MOUSE_X;
+    let mut my: u16 = K2_MOUSE_Y;
+    let dxb: u8 = MOUSE_PACKET[1];
+    let dyb: u8 = MOUSE_PACKET[2];
+    if (head & 0x10) != 0 {
+        let mag: u16 = 256 - (dxb as u16);
+        if mx < mag {
+            mx = 0;
+        } else {
+            mx = mx - mag;
+        }
+    } else {
+        mx = mx + (dxb as u16);
+        if mx > 639 {
+            mx = 639;
+        }
+    }
+    if (head & 0x20) != 0 {
+        let magy: u16 = 256 - (dyb as u16);
+        my = my + magy;
+        if my > 479 {
+            my = 479;
+        }
+    } else {
+        if my < (dyb as u16) {
+            my = 0;
+        } else {
+            my = my - (dyb as u16);
+        }
+    }
+    k2_mouse_place(mx, my);
+}
+
+fn k2_ps2_send(ch @ A: u8, v: u8) {
+    PS2_OUT = v;
+    if ch != 0 {
+        PS2_CTRL = 0x08;
+    } else {
+        PS2_CTRL = 0x02;
+    }
+    PS2_CTRL = 0;
+}
+
+fn k2_ps2_byte(ch @ A: u8, v: u8) {
+    let last: u8 = PS2_LAST[ch];
+    PS2_LAST[ch] = v;
+    if v == 0 {
+        if last == 0xAA {
+            if K2_MOUSE_CHANNEL == NO_MOUSE {
+                K2_MOUSE_CHANNEL = ch;
+                PS2_KEYBOARD[ch] = 0;
+                MOUSE_COUNT = 0;
+                k2_ps2_send(ch, 0xF4);
+                return;
+            }
+            if K2_MOUSE_CHANNEL == ch {
+                if MOUSE_COUNT == 1 {
+                    K2_MOUSE_CHANNEL = ch;
+                    PS2_KEYBOARD[ch] = 0;
+                    MOUSE_COUNT = 0;
+                    k2_ps2_send(ch, 0xF4);
+                    return;
+                }
+            }
+        }
+        if last == 0xFA {
+            if K2_MOUSE_CHANNEL == NO_MOUSE {
+                K2_MOUSE_CHANNEL = ch;
+                PS2_KEYBOARD[ch] = 0;
+                MOUSE_COUNT = 0;
+                k2_ps2_send(ch, 0xF4);
+                return;
+            }
+        }
+    }
+    if K2_MOUSE_CHANNEL == ch {
+        k2_mouse_byte(v);
+        return;
+    }
+    if v == 0xFA {
+        return;
+    }
+    if v == 0xAB {
+        return;
+    }
+    if v == 0x83 {
+        if last == 0xAB {
+            PS2_KEYBOARD[ch] = 1;
+            return;
+        }
+    }
+    if v == 0xAA {
+        PS2_KEYBOARD[ch] = 1;
+    }
+    if PS2_KEYBOARD[ch] != 0 {
+        k2_ps2_code(v);
+    }
+}
+
+#[inline(always)]
+fn k2_ps2_data(ch @ A: u8) -> u8 {
+    if ch == 0 {
+        return PS2_DATA0;
+    }
+    return PS2_DATA1;
+}
+
+fn k2_ps2_update(ch @ A: u8) {
+    let mut n: u8 = 0;
+    loop {
+        if n >= 32 {
+            break;
+        }
+        n++;
+        let mut more: u8 = 0;
+        if (PS2_STATUS & BIT[ch]) == 0 {
+            more = 1;
+        }
+        if more == 0 {
+            if PS2_LATE[ch] == 0 {
+                return;
+            }
+        }
+        let v: u8 = k2_ps2_data(ch);
+        if PS2_LATE[ch] != 0 {
+            k2_ps2_byte(ch, v);
+        }
+        PS2_LATE[ch] = more;
+        if more == 0 {
+            let w: u8 = k2_ps2_data(ch);
+            if w != v {
+                k2_ps2_byte(ch, w);
+            }
+            return;
+        }
+    }
+}
+
+fn k2_input_init() {
+    JOY0_DDR = 0;
+    JOY1_DDR = 0;
+    PS2_CTRL = 0x30;
+    PS2_CTRL = 0;
+    PS2_LAST[0] = 0;
+    PS2_LAST[1] = 0;
+    PS2_LATE[0] = 0;
+    PS2_LATE[1] = 0;
+    PS2_KEYBOARD[0] = 0;
+    PS2_KEYBOARD[1] = 0;
+    K2_MOUSE_CHANNEL = NO_MOUSE;
+    K2_MOUSE_NOW = 0;
+    K2_MOUSE_NEW = 0;
+    MOUSE_COUNT = 0;
+    MOUSE_IDLE = 0;
+    K2_MOUSE_X = 320;
+    K2_MOUSE_Y = 240;
+    PS2_WAIT = 6;
+    k2_ps2_send(0, 0xF2);
+    let mut i: u8 = 0;
+    loop {
+        if i == 9 {
+            break;
+        }
+        KEY_OPTICAL[i] = 0;
+        i++;
+    }
+    k2_ps2_reset();
+    KEY_COUNT = 0;
+    KEY_HEAD = 0;
+    KEY_CAPS = 0;
+    JOY_NOW[0] = 0;
+    JOY_NOW[1] = 0;
+}
+
+fn k2_optical_update() {
+    let mut extra: u8 = 0;
+    let mut row: u8 = 0;
+    loop {
+        if row == 8 {
+            break;
+        }
+        let head: u8 = KEY_DATA;
+        if row == 0 {
+            extra = head & 1;
+        } else if row == 6 {
+            extra = extra | ((head & 1) << 1);
+        }
+        KEY_OPTICAL[row] = KEY_DATA;
+        row++;
+    }
+    KEY_OPTICAL[8] = extra;
+
+    let mut fresh0: u8 = 0;
+    let mut fresh1: u8 = 0;
+    let mut fresh2: u8 = 0;
+    let mut fresh3: u8 = 0;
+    let mut fresh4: u8 = 0;
+    let mut fresh5: u8 = 0;
+    let mut fresh6: u8 = 0;
+    let mut fresh7: u8 = 0;
+    let mut fresh8: u8 = 0;
+    let mut i: u8 = 0;
+    loop {
+        if i == 9 {
+            break;
+        }
+        let now: u8 = KEY_OPTICAL[i] | KEY_PS2[i];
+        let f: u8 = now & ~KEY_NOW[i];
+        KEY_NOW[i] = now;
+        if i == 0 { fresh0 = f; }
+        else if i == 1 { fresh1 = f; }
+        else if i == 2 { fresh2 = f; }
+        else if i == 3 { fresh3 = f; }
+        else if i == 4 { fresh4 = f; }
+        else if i == 5 { fresh5 = f; }
+        else if i == 6 { fresh6 = f; }
+        else if i == 7 { fresh7 = f; }
+        else { fresh8 = f; }
+        i++;
+    }
+    k2_optical_fire(0, fresh0);
+    k2_optical_fire(1, fresh1);
+    k2_optical_fire(2, fresh2);
+    k2_optical_fire(3, fresh3);
+    k2_optical_fire(4, fresh4);
+    k2_optical_fire(5, fresh5);
+    k2_optical_fire(6, fresh6);
+    k2_optical_fire(7, fresh7);
+    k2_optical_fire(8, fresh8);
+}
+
+#[inline(always)]
+fn k2_optical_fire(row @ A: u8, f: u8) {
+    let mut bits: u8 = f;
+    let mut b: u8 = 0;
+    loop {
+        if bits == 0 {
+            break;
+        }
+        if (bits & 1) != 0 {
+            k2_key_pressed((row << 3) | b);
+        }
+        bits = bits >> 1;
+        b++;
+    }
+}
+
+fn k2_input_update() {
+    JOY_NOW[0] = ~JOY0 & 0x7F;
+    JOY_NOW[1] = ~JOY1 & 0x7F;
+    if (KEY_STATUS & 1) == 0 {
+        k2_optical_update();
+    }
+    K2_MOUSE_NEW = 0;
+    k2_ps2_update(0);
+    k2_ps2_update(1);
+    if PS2_WAIT != 0 {
+        PS2_WAIT--;
+        if PS2_WAIT == 0 {
+            if K2_MOUSE_CHANNEL != 0 {
+                PS2_KEYBOARD[0] = 1;
+            }
+            k2_ps2_send(1, 0xF2);
+        }
+    }
+    if MOUSE_COUNT != 0 {
+        MOUSE_IDLE++;
+        if MOUSE_IDLE > 8 {
+            MOUSE_COUNT = 0;
+        }
+    }
+}
+
+fn k2_key_get() -> u8 {
+    if KEY_COUNT == 0 {
+        return 0;
+    }
+    let c: u8 = KEY_Q[KEY_HEAD];
+    KEY_HEAD = (KEY_HEAD + 1) & (KEY_QUEUE - 1);
+    KEY_COUNT--;
+    return c;
+}
+
+fn k2_joy_state(port @ A: u8) -> u8 {
+    return JOY_NOW[port & 1];
+}
+
+fn k2_mouse_show(on @ A: u8) {
+    if on != 0 {
+        let mut y: u8 = 0;
+        loop {
+            if y == 16 {
+                break;
+            }
+            let mut x: u8 = 0;
+            loop {
+                if x == 16 {
+                    break;
+                }
+                let mut pix: u8 = 0;
+                if x <= y {
+                    if y < 12 {
+                        if x == 0 {
+                            pix = 0x40;
+                        } else if x == y {
+                            pix = 0x40;
+                        } else {
+                            pix = 0xFF;
+                        }
+                    } else if y < 16 {
+                        if x < 6 {
+                            if x == 0 {
+                                pix = 0x40;
+                            } else if x == 5 {
+                                pix = 0x40;
+                            } else if y == 12 {
+                                pix = 0xFF;
+                            } else if x <= 2 {
+                                pix = 0xFF;
+                            } else {
+                                pix = 0x40;
+                            }
+                        }
+                    }
+                }
+                let img: far *u8 = 0xF00C00 as far *u8;
+                img[((y as u16) << 4) | (x as u16)] = pix;
+                x++;
+            }
+            y++;
+        }
+        k2_mouse_place(K2_MOUSE_X, K2_MOUSE_Y);
+        MOUSE_CTRL = 1;
+    } else {
+        MOUSE_CTRL = 0;
+    }
+}
+
+fn k2_mouse_found() -> u8 {
+    if K2_MOUSE_CHANNEL != NO_MOUSE {
+        return 1;
+    }
+    return 0;
+}
+
+fn k2_mouse_move(x: u16, y: u16) {
+    k2_mouse_place(x << 1, y << 1);
+}
+
+fn k2_mouse_x() -> u16 {
+    return K2_MOUSE_X >> 1;
+}
+
+fn k2_mouse_y() -> u16 {
+    return K2_MOUSE_Y >> 1;
+}
+
+fn k2_mouse_down(button @ A: u8) -> u8 {
+    if (K2_MOUSE_NOW & button) != 0 {
+        return 1;
+    }
+    return 0;
+}
+
+fn k2_mouse_clicked(button @ A: u8) -> u8 {
+    if (K2_MOUSE_NEW & button) != 0 {
+        return 1;
+    }
+    return 0;
+}

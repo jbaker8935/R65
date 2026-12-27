@@ -1,0 +1,26 @@
+// P9: extra PGZ bank at $012000; far call from bank 0.
+include!("stdlib/k2/screen.r65")
+
+static OK: [u8; 3] = "OK\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[bank(1)]
+fn other() {
+    k2_putc('B');
+}
+
+#[bank(0)]
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    k2_putc('A');
+    other();
+    k2_puts(&OK as far *u8);
+    loop {
+        k2_wait_frame();
+    }
+}

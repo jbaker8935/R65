@@ -83,7 +83,7 @@ class HIRBuilder:
     """Builds HIR from AST with name resolution and desugaring."""
 
     def __init__(self, source_file: Optional[str] = None, cfg_evaluator: Optional[CfgEvaluator] = None,
-                 include_paths: Optional[List[str]] = None):
+                 include_paths: Optional[List[str]] = None, target=None):
         """
         Initialize HIR builder.
 
@@ -108,6 +108,8 @@ class HIRBuilder:
         self.source_dir = Path(source_file).parent if source_file else Path.cwd()
         # Include paths for searching (resolved to absolute paths)
         self.include_paths = [Path(p).resolve() for p in (include_paths or [])]
+        from r65.compiler.target import SNES_TARGET
+        self.target = target or SNES_TARGET
         # Bank context of the declaration being processed; set per item by
         # _items_in_bank_context.
         self.current_bank = 0
@@ -229,6 +231,12 @@ class HIRBuilder:
             if isinstance(decl, ast.StackDirective):
                 stack_attr = self._stack_attribute(decl)
             elif isinstance(decl, ast.SnesRomDirective):
+                if not self.target.allow_snesrom:
+                    raise HIRError(
+                        "#[snesrom] is not valid on the k2 target",
+                        source_loc=getattr(decl, 'source_loc', None),
+                        hint="drop #[snesrom]; a K2 program is packaged as a .pgz",
+                    )
                 snesrom_config = decl
             else:
                 if self._should_include_declaration(decl):
@@ -339,6 +347,18 @@ class HIRBuilder:
         self.auto_bank_mode = False
         for decl in program.items:
             if isinstance(decl, ast.BankDirective):
+                if self.target.name == 'k2' and decl.is_auto:
+                    raise HIRError(
+                        "#[bank(auto)] is not valid on the k2 target",
+                        source_loc=getattr(decl, 'source_loc', None),
+                        hint="name the bank, or stay in bank 0; extra banks are extra PGZ chunks",
+                    )
+                if not self.target.allow_banks and (decl.is_auto or decl.bank_number != 0):
+                    raise HIRError(
+                        "#[bank] other than bank 0 is not valid on the k2 target",
+                        source_loc=getattr(decl, 'source_loc', None),
+                        hint="v1 K2 programs occupy a single code bank at $2000-$BFFF",
+                    )
                 self.auto_bank_mode = decl.is_auto
                 self.current_bank = 0 if decl.is_auto else decl.bank_number
                 continue
@@ -955,6 +975,12 @@ class HIRBuilder:
         interrupt_attr = attrs['interrupt']
         inline_attr = attrs['inline']
         is_entry = attrs['is_entry']
+        if interrupt_attr is not None and not self.target.allow_interrupt:
+            raise HIRError(
+                f"#[interrupt] is not valid on the {self.target.name} target yet",
+                source_loc=func.source_loc,
+                hint="the K2 CRT owns IRQ; user handlers come after the first demo",
+            )
 
         self._check_vector_bank(func.name, is_entry, interrupt_attr, func.source_loc)
         bank_attr = self._bank_attr_for(func.is_far, lambda: HIRError(

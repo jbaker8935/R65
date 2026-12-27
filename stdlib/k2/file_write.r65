@@ -1,0 +1,1607 @@
+// Folders and writing files. A file appears only when k2_finish writes its
+// directory entry. Port of k2lib src/fat/k2_write.c (MIT, Bill Massat).
+//
+// Cluster/LBA math is U32 in R65. per_shift is a variable amount: shl16/shl8
+// and U32::shl, never `<< n`. All write state is static mut (no struct-by-value).
+
+const K2_DATE: u16 = 0x5C21;
+const K2_VOL_OFF_PART: u16 = 0;
+const K2_VOL_OFF_DATA: u16 = 4;
+const K2_VOL_OFF_ROOT: u16 = 12;
+const K2_VOL_OFF_FOLDER: u16 = 16;
+
+static K2_PLAIN_BAD: [u8; 17] = "\"*+,./:;<=>?[\\]|\0";
+static K2_NAME_BAD: [u8; 10] = "\"*/:<>?\\|\0";
+static K2_LNAME_AT: [u8; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+
+static K2_NONE: U32 = U32!(0xFFFFFFFF);
+static K2_CHAIN_END: U32 = U32!(0x0FFFFFFF);
+
+#[lowram]
+static mut K2_SEC_BASE: u16;
+#[lowram]
+static mut K2_VOL_BASE: u16;
+#[lowram]
+static mut K2_DIRTY: u8;
+#[lowram]
+static mut K2_PER_SHIFT: u8;
+#[lowram]
+static mut K2_PER_CLUS: u8;
+#[lowram]
+static mut K2_FATS: u8;
+#[lowram]
+static mut K2_WRITABLE: u8;
+#[lowram]
+static mut K2_WANT_LEN: u8;
+#[lowram]
+static mut K2_IS83: u8;
+#[lowram]
+static mut K2_ONLY83: u8;
+#[lowram]
+static mut K2_LSTATE: u8;
+#[lowram]
+static mut K2_LNEXT: u8;
+#[lowram]
+static mut K2_LSECT: u8;
+#[lowram]
+static mut K2_FOUND: u8;
+#[lowram]
+static mut K2_ALIAS_USED: u8;
+#[lowram]
+static mut K2_DIGITS: u8;
+#[lowram]
+static mut K2_FOUND_ATTR: u8;
+#[lowram]
+static mut K2_AT_SECT: u8;
+#[lowram]
+static mut K2_SLOT_SECT: u8;
+#[lowram]
+static mut K2_SLOTS: u8;
+#[lowram]
+static mut K2_NEED: u8;
+#[lowram]
+static mut K2_LEFT: u8;
+#[lowram]
+static mut K2_FAILED: u8;
+#[lowram]
+static mut K2_LAT: u16;
+#[lowram]
+static mut K2_FOUND_AT: u16;
+#[lowram]
+static mut K2_SECTORS: u16;
+#[lowram]
+static mut K2_SLOT_AT: u16;
+#[lowram]
+static mut K2_STEP_AT: u16;
+#[lowram]
+static mut K2_STEP_SECT: u8;
+
+#[ram]
+static mut K2_CACHED: U32;
+#[ram]
+static mut K2_FAT: U32;
+#[ram]
+static mut K2_FAT_LEN: U32;
+#[ram]
+static mut K2_CLUSTERS: U32;
+#[ram]
+static mut K2_INFO: U32;
+#[ram]
+static mut K2_NEXT_FREE: U32;
+#[ram]
+static mut K2_FREED: U32;
+#[ram]
+static mut K2_VOL_PART: U32;
+#[ram]
+static mut K2_VOL_DATA: U32;
+#[ram]
+static mut K2_VOL_ROOT: U32;
+#[ram]
+static mut K2_FOLDER: U32;
+#[ram]
+static mut K2_LCLUS: U32;
+#[ram]
+static mut K2_FOUND_SECTOR: U32;
+#[ram]
+static mut K2_FOUND_CLUS: U32;
+#[ram]
+static mut K2_AT_CLUS: U32;
+#[ram]
+static mut K2_SLOT_CLUS: U32;
+#[ram]
+static mut K2_FIRST: U32;
+#[ram]
+static mut K2_LAST: U32;
+#[ram]
+static mut K2_SIZE: U32;
+#[ram]
+static mut K2_SECTOR: U32;
+#[ram]
+static mut K2_T0: U32;
+#[ram]
+static mut K2_T1: U32;
+#[ram]
+static mut K2_N: U32;
+#[ram]
+static mut K2_TODO: U32;
+#[ram]
+static mut K2_STEP_CLUS: U32;
+#[ram]
+static mut K2_SRC: far *u8;
+#[ram]
+static mut K2_WLEN: u16;
+
+#[lowram]
+static mut K2_WANT: [u8; 53];
+#[lowram]
+static mut K2_WANT83: [u8; 11];
+#[lowram]
+static mut K2_ALIAS: [u8; 11];
+#[lowram]
+static mut K2_LNAME: [u8; 53];
+#[lowram]
+static mut K2_PART: [u8; 53];
+
+fn k2_fail(error @ A: u8) -> u8 {
+    K2_LOAD_ERROR = A;
+    return 0;
+}
+
+fn k2_u32_nz(v: far *U32) -> u8 {
+    if v.lo != 0 {
+        return 1;
+    }
+    if v.hi != 0 {
+        return 1;
+    }
+    return 0;
+}
+
+fn k2_u32_is_none(v: far *U32) -> u8 {
+    if v.lo != 0xFFFF {
+        return 0;
+    }
+    if v.hi != 0xFFFF {
+        return 0;
+    }
+    return 1;
+}
+
+fn k2_put_lba(n: far *U32) {
+    k2_param[0] = n.lo as u8;
+    k2_param[1] = (n.lo >> 8) as u8;
+    k2_param[2] = n.hi as u8;
+    k2_param[3] = (n.hi >> 8) as u8;
+}
+
+fn k2_sec_addr(at @ X: u16) -> u16 {
+    return K2_SEC_BASE + X;
+}
+
+fn k2_get16(at @ X: u16) -> u16 {
+    let addr: u16 = K2_SEC_BASE + X;
+    let lo: u8 = k2_load_byte(addr);
+    let hi: u8 = k2_load_byte(addr + 1);
+    return (lo as u16) | ((hi as u16) << 8);
+}
+
+fn k2_get32(at @ X: u16, dst: far *U32) {
+    let addr: u16 = K2_SEC_BASE + X;
+    let b0: u8 = k2_load_byte(addr);
+    let b1: u8 = k2_load_byte(addr + 1);
+    let b2: u8 = k2_load_byte(addr + 2);
+    let b3: u8 = k2_load_byte(addr + 3);
+    dst.lo = (b0 as u16) | ((b1 as u16) << 8);
+    dst.hi = (b2 as u16) | ((b3 as u16) << 8);
+}
+
+fn k2_put16(v: u16, at @ X: u16) {
+    let addr: u16 = K2_SEC_BASE + X;
+    k2_store_byte(v as u8, addr);
+    k2_store_byte((v >> 8) as u8, addr + 1);
+}
+
+fn k2_put32(v: far *U32, at @ X: u16) {
+    k2_put16(v.lo, X);
+    k2_put16(v.hi, X + 2);
+}
+
+fn k2_vol_get32(off @ X: u16, dst: far *U32) {
+    let addr: u16 = K2_VOL_BASE + X;
+    let b0: u8 = k2_load_byte(addr);
+    let b1: u8 = k2_load_byte(addr + 1);
+    let b2: u8 = k2_load_byte(addr + 2);
+    let b3: u8 = k2_load_byte(addr + 3);
+    dst.lo = (b0 as u16) | ((b1 as u16) << 8);
+    dst.hi = (b2 as u16) | ((b3 as u16) << 8);
+}
+
+fn k2_vol_put32(off @ X: u16, src: far *U32) {
+    let addr: u16 = K2_VOL_BASE + X;
+    k2_store_byte(src.lo as u8, addr);
+    k2_store_byte((src.lo >> 8) as u8, addr + 1);
+    k2_store_byte(src.hi as u8, addr + 2);
+    k2_store_byte((src.hi >> 8) as u8, addr + 3);
+}
+
+fn k2_put_sector(n: far *U32) -> u8 {
+    k2_put_lba(n);
+    if k2_sector_write() == 0 {
+        return 1;
+    }
+    return k2_fail(K2_FILE_WRITE_ERROR);
+}
+
+fn k2_flush() -> u8 {
+    if K2_DIRTY == 0 {
+        return 1;
+    }
+    K2_DIRTY = 0;
+    if k2_put_sector(&K2_CACHED) == 0 {
+        return 0;
+    }
+    if K2_FATS != 2 {
+        return 1;
+    }
+    if K2_CACHED < K2_FAT {
+        return 1;
+    }
+    K2_T0.copy(&K2_FAT);
+    K2_T0 += K2_FAT_LEN;
+    if K2_CACHED >= K2_T0 {
+        return 1;
+    }
+    K2_T1.copy(&K2_CACHED);
+    K2_T1 += K2_FAT_LEN;
+    return k2_put_sector(&K2_T1);
+}
+
+fn k2_get_sector(n: far *U32) -> u8 {
+    if n.lo == K2_CACHED.lo {
+        if n.hi == K2_CACHED.hi {
+            return 1;
+        }
+    }
+    if k2_flush() == 0 {
+        return 0;
+    }
+    K2_CACHED.copy(&K2_NONE);
+    k2_put_lba(n);
+    if k2_sector_read() != 0 {
+        return k2_fail(K2_FILE_READ_ERROR);
+    }
+    K2_CACHED.copy(n);
+    return 1;
+}
+
+fn k2_begin() -> u8 {
+    if K2_SD_LOADED == 0 {
+        return 0;
+    }
+    if K2_WRITING != 0 {
+        return k2_fail(K2_FILE_BUSY);
+    }
+    K2_LOAD_ERROR = 0;
+    if k2_card_begin() != 0 {
+        return 0;
+    }
+    K2_SEC_BASE = (k2_param[2] as u16) | ((k2_param[3] as u16) << 8);
+    K2_VOL_BASE = (k2_param[4] as u16) | ((k2_param[5] as u16) << 8);
+    K2_CACHED.copy(&K2_NONE);
+    K2_DIRTY = 0;
+    K2_FATS = 0;
+    return 1;
+}
+
+fn k2_begin_volume() -> u8 {
+    if k2_begin() == 0 {
+        return 0;
+    }
+    k2_vol_get32(K2_VOL_OFF_PART, &K2_VOL_PART);
+    k2_vol_get32(K2_VOL_OFF_DATA, &K2_VOL_DATA);
+    k2_vol_get32(K2_VOL_OFF_ROOT, &K2_VOL_ROOT);
+    k2_vol_get32(K2_VOL_OFF_FOLDER, &K2_FOLDER);
+    if k2_get_sector(&K2_VOL_PART) == 0 {
+        return 0;
+    }
+    K2_PER_CLUS = k2_load_byte(K2_SEC_BASE + 0x0D);
+    if k2_get16(0x0B) != 512 {
+        return k2_fail(K2_FILE_NOT_FAT32);
+    }
+    if K2_PER_CLUS == 0 {
+        return k2_fail(K2_FILE_NOT_FAT32);
+    }
+    K2_PER_SHIFT = 0;
+    let mut n: u8 = K2_PER_CLUS;
+    loop {
+        if n <= 1 {
+            break;
+        }
+        n = n >> 1;
+        K2_PER_SHIFT++;
+    }
+    K2_FATS = k2_load_byte(K2_SEC_BASE + 0x10);
+    K2_FAT.copy(&K2_VOL_PART);
+    K2_FAT.add_u16(k2_get16(0x0E));
+    k2_get32(0x24, &K2_FAT_LEN);
+    K2_WRITABLE = 0;
+    if K2_FATS == 1 {
+        K2_WRITABLE = 1;
+    }
+    if K2_FATS == 2 {
+        K2_WRITABLE = 1;
+    }
+    if (k2_load_byte(K2_SEC_BASE + 0x28) & 0x80) != 0 {
+        K2_WRITABLE = 0;
+    }
+    if k2_get16(0x11) != 0 {
+        K2_WRITABLE = 0;
+    }
+    if k2_get16(0x16) != 0 {
+        K2_WRITABLE = 0;
+    }
+    if k2_get16(0x2A) != 0 {
+        K2_WRITABLE = 0;
+    }
+    k2_get32(0x20, &K2_CLUSTERS);
+    K2_T0.copy(&K2_VOL_DATA);
+    K2_T0 -= K2_VOL_PART;
+    K2_CLUSTERS -= K2_T0;
+    K2_CLUSTERS.shr(K2_PER_SHIFT as u16);
+    K2_CLUSTERS.add_u16(2);
+    K2_T0.copy(&K2_FAT_LEN);
+    K2_T0.shl(7);
+    if K2_CLUSTERS > K2_T0 {
+        K2_CLUSTERS.copy(&K2_T0);
+    }
+    let info: u16 = k2_get16(0x30);
+    if info == 0 {
+        K2_INFO.lo = 0;
+        K2_INFO.hi = 0;
+    } else {
+        if info == 0xFFFF {
+            K2_INFO.lo = 0;
+            K2_INFO.hi = 0;
+        } else {
+            K2_INFO.copy(&K2_VOL_PART);
+            K2_INFO.add_u16(info);
+        }
+    }
+    K2_NEXT_FREE.from_u16(2);
+    K2_FREED.lo = 0;
+    K2_FREED.hi = 0;
+    return 1;
+}
+
+fn k2_info_good() -> u8 {
+    k2_get32(0, &K2_T0);
+    if K2_T0.lo != 0x5252 {
+        return 0;
+    }
+    if K2_T0.hi != 0x4161 {
+        return 0;
+    }
+    k2_get32(484, &K2_T0);
+    if K2_T0.lo != 0x7272 {
+        return 0;
+    }
+    if K2_T0.hi != 0x6141 {
+        return 0;
+    }
+    return 1;
+}
+
+fn k2_begin_writing() -> u8 {
+    if k2_begin_volume() == 0 {
+        return 0;
+    }
+    if K2_WRITABLE == 0 {
+        return k2_fail(K2_FILE_NOT_FAT32);
+    }
+    if k2_u32_nz(&K2_INFO) != 0 {
+        if k2_get_sector(&K2_INFO) == 0 {
+            return 0;
+        }
+        if k2_info_good() == 0 {
+            K2_INFO.lo = 0;
+            K2_INFO.hi = 0;
+        } else {
+            k2_get32(492, &K2_NEXT_FREE);
+            if K2_NEXT_FREE.hi == 0 {
+                if K2_NEXT_FREE.lo < 2 {
+                    K2_NEXT_FREE.from_u16(2);
+                }
+            }
+            if K2_NEXT_FREE >= K2_CLUSTERS {
+                K2_NEXT_FREE.from_u16(2);
+            }
+        }
+    }
+    return 1;
+}
+
+fn k2_end_writing() -> u8 {
+    if k2_u32_nz(&K2_INFO) != 0 {
+        if k2_u32_nz(&K2_FREED) != 0 {
+            if k2_get_sector(&K2_INFO) == 0 {
+                return 0;
+            }
+            k2_get32(488, &K2_T0);
+            if k2_u32_is_none(&K2_T0) == 0 {
+                K2_T0 += K2_FREED;
+                if K2_T0 < K2_CLUSTERS {
+                    k2_put32(&K2_T0, 488);
+                } else {
+                    k2_put32(&K2_NONE, 488);
+                }
+            }
+            if K2_NEXT_FREE < K2_CLUSTERS {
+                k2_put32(&K2_NEXT_FREE, 492);
+            } else {
+                K2_T0.from_u16(2);
+                k2_put32(&K2_T0, 492);
+            }
+            K2_DIRTY = 1;
+            K2_FREED.lo = 0;
+            K2_FREED.hi = 0;
+        }
+    }
+    return k2_flush();
+}
+
+fn k2_first_sector(clus: far *U32, dst: far *U32) {
+    dst.copy(clus);
+    dst.sub_u16(2);
+    dst.shl(K2_PER_SHIFT as u16);
+    let s_lo: u16 = dst.lo;
+    let r_lo: u16 = s_lo + K2_VOL_DATA.lo;
+    let mut r_hi: u16 = dst.hi + K2_VOL_DATA.hi;
+    if r_lo < K2_VOL_DATA.lo {
+        r_hi = r_hi + 1;
+    }
+    dst.lo = r_lo;
+    dst.hi = r_hi;
+}
+
+fn k2_fat_entry(clus: far *U32) -> u16 {
+    K2_T0.copy(clus);
+    K2_T0.shr(7);
+    K2_T1.copy(&K2_FAT);
+    K2_T1 += K2_T0;
+    if k2_get_sector(&K2_T1) == 0 {
+        return 0xFFFF;
+    }
+    let idx: u16 = clus.lo & 127;
+    return idx << 2;
+}
+
+fn k2_next_cluster(clus: far *U32) -> u8 {
+    let at: u16 = k2_fat_entry(clus);
+    if at == 0xFFFF {
+        return 0;
+    }
+    k2_get32(at, &K2_N);
+    K2_N.hi = K2_N.hi & 0x0FFF;
+    if K2_N.hi == 0x0FFF {
+        if K2_N.lo >= 0xFFF8 {
+            K2_N.lo = 0;
+            K2_N.hi = 0;
+            clus.copy(&K2_N);
+            return 1;
+        }
+    }
+    if K2_N.hi == 0 {
+        if K2_N.lo < 2 {
+            return k2_fail(K2_FILE_READ_ERROR);
+        }
+    }
+    if K2_N >= K2_CLUSTERS {
+        return k2_fail(K2_FILE_READ_ERROR);
+    }
+    clus.copy(&K2_N);
+    return 1;
+}
+
+fn k2_set_fat(clus: far *U32, value: far *U32) -> u8 {
+    let at: u16 = k2_fat_entry(clus);
+    if at == 0xFFFF {
+        return 0;
+    }
+    let top: u8 = k2_load_byte(K2_SEC_BASE + at + 3) & 0xF0;
+    K2_T0.copy(value);
+    K2_T0.hi = (K2_T0.hi & 0x0FFF) | ((top as u16) << 8);
+    k2_put32(&K2_T0, at);
+    K2_DIRTY = 1;
+    return 1;
+}
+
+fn k2_take_cluster() -> u8 {
+    K2_N.copy(&K2_NEXT_FREE);
+    K2_TODO.copy(&K2_CLUSTERS);
+    K2_TODO.sub_u16(2);
+    loop {
+        if K2_TODO.lo == 0 {
+            if K2_TODO.hi == 0 {
+                k2_fail(K2_FILE_CARD_FULL);
+                return 0;
+            }
+        }
+        if K2_N >= K2_CLUSTERS {
+            K2_N.from_u16(2);
+        }
+        let mut at: u16 = k2_fat_entry(&K2_N);
+        if at == 0xFFFF {
+            return 0;
+        }
+        loop {
+            let b0: u8 = k2_load_byte(K2_SEC_BASE + at);
+            let b1: u8 = k2_load_byte(K2_SEC_BASE + at + 1);
+            let b2: u8 = k2_load_byte(K2_SEC_BASE + at + 2);
+            let b3: u8 = k2_load_byte(K2_SEC_BASE + at + 3);
+            if (b0 | b1 | b2 | (b3 & 0x0F)) == 0 {
+                if k2_set_fat(&K2_N, &K2_CHAIN_END) == 0 {
+                    return 0;
+                }
+                K2_NEXT_FREE.copy(&K2_N);
+                K2_NEXT_FREE.add_u16(1);
+                K2_FREED.sub_u16(1);
+                return 1;
+            }
+            at = at + 4;
+            K2_N.add_u16(1);
+            K2_TODO.sub_u16(1);
+            if at >= 512 {
+                break;
+            }
+            if K2_TODO.lo == 0 {
+                if K2_TODO.hi == 0 {
+                    break;
+                }
+            }
+            if K2_N >= K2_CLUSTERS {
+                break;
+            }
+        }
+    }
+}
+
+fn k2_free_chain(clus: far *U32) -> u8 {
+    K2_T1.copy(clus);
+    loop {
+        if K2_T1.hi == 0 {
+            if K2_T1.lo < 2 {
+                return 1;
+            }
+        }
+        if K2_T1 >= K2_CLUSTERS {
+            return 1;
+        }
+        let at: u16 = k2_fat_entry(&K2_T1);
+        if at == 0xFFFF {
+            return 0;
+        }
+        k2_get32(at, &K2_N);
+        K2_N.hi = K2_N.hi & 0x0FFF;
+        if K2_N.lo == 0 {
+            if K2_N.hi == 0 {
+                return 1;
+            }
+        }
+        K2_T0.lo = 0;
+        K2_T0.hi = 0;
+        if k2_set_fat(&K2_T1, &K2_T0) == 0 {
+            return 0;
+        }
+        K2_FREED.add_u16(1);
+        K2_T1.copy(&K2_N);
+    }
+}
+
+// Inlined into callers that keep D=S as a frame. A nested JSR currently
+// drops D (compiler PLD/PHD without TCD), so the next DP-relative compare
+// sees the caller's page and the 8.3 loop stops after one character.
+#[inline(always)]
+fn k2_upper(c @ A: u8) -> u8 {
+    if A >= 97 {
+        if A <= 122 {
+            return A - 32;
+        }
+    }
+    return A;
+}
+
+#[inline(always)]
+fn k2_among(c @ A: u8, set: far *u8) -> u8 {
+    let ch: u8 = A;
+    let mut i: u16 = 0;
+    loop {
+        let s: u8 = set[i];
+        if s == 0 {
+            return 0;
+        }
+        if s == ch {
+            return 1;
+        }
+        i++;
+    }
+}
+
+#[inline(always)]
+fn k2_plain(c @ A: u8) -> u8 {
+    if A <= 32 {
+        return 0;
+    }
+    if A >= 127 {
+        return 0;
+    }
+    if k2_among(A, &K2_PLAIN_BAD as far *u8) != 0 {
+        return 0;
+    }
+    return 1;
+}
+
+fn k2_want_name(name: far *u8) -> u8 {
+    let mut n: u8 = 0;
+    loop {
+        let c: u8 = name[n as u16];
+        if c == 0 {
+            break;
+        }
+        if n == 52 {
+            return 0;
+        }
+        K2_WANT[n as u16] = c;
+        n++;
+    }
+    K2_WANT[n as u16] = 0;
+    K2_WANT_LEN = n;
+    if n == 0 {
+        return 0;
+    }
+    let mut i: u16 = 0;
+    loop {
+        if i == 11 {
+            break;
+        }
+        K2_WANT83[i] = 32;
+        i++;
+    }
+    K2_IS83 = 1;
+    K2_ONLY83 = 1;
+    if K2_WANT[0] == 46 {
+        if n == 1 {
+            K2_WANT83[0] = 46;
+            return 1;
+        }
+        if n == 2 {
+            if K2_WANT[1] == 46 {
+                K2_WANT83[0] = 46;
+                K2_WANT83[1] = 46;
+                return 1;
+            }
+        }
+    }
+    let mut at: u8 = 0;
+    let mut end: u8 = 8;
+    i = 0;
+    loop {
+        if i >= n as u16 {
+            break;
+        }
+        let c: u8 = K2_WANT[i];
+        if c == 46 {
+            if end == 8 {
+                if i > 0 {
+                    if i + 1 < n as u16 {
+                        at = 8;
+                        end = 11;
+                        i++;
+                        continue;
+                    }
+                }
+            }
+        }
+        if at == end {
+            K2_IS83 = 0;
+            break;
+        }
+        if k2_plain(c) == 0 {
+            K2_IS83 = 0;
+            break;
+        }
+        if c != k2_upper(c) {
+            K2_ONLY83 = 0;
+        }
+        K2_WANT83[at as u16] = k2_upper(c);
+        at++;
+        i++;
+    }
+    if K2_IS83 == 0 {
+        K2_ONLY83 = 0;
+    }
+    return 1;
+}
+
+fn k2_good_name() -> u8 {
+    let end: u8 = K2_WANT[(K2_WANT_LEN as u16) - 1];
+    if K2_WANT[0] == 32 {
+        return 0;
+    }
+    if end == 32 {
+        return 0;
+    }
+    if end == 46 {
+        return 0;
+    }
+    let mut i: u16 = 0;
+    loop {
+        if i >= K2_WANT_LEN as u16 {
+            return 1;
+        }
+        let c: u8 = K2_WANT[i];
+        if c < 32 {
+            return 0;
+        }
+        if c > 126 {
+            return 0;
+        }
+        if k2_among(c, &K2_NAME_BAD as far *u8) != 0 {
+            return 0;
+        }
+        i++;
+    }
+}
+
+fn k2_make_alias() {
+    let mut sum: u16 = 0;
+    let mut n: u8 = 0;
+    let mut dot: u8 = 0;
+    let mut i: u16 = 0;
+    loop {
+        if i == 11 {
+            break;
+        }
+        K2_ALIAS[i] = 32;
+        i++;
+    }
+    i = 0;
+    loop {
+        if i >= K2_WANT_LEN as u16 {
+            break;
+        }
+        let c: u8 = k2_upper(K2_WANT[i]);
+        sum = (sum << 5) + (sum >> 11);
+        sum = sum ^ (c as u16);
+        if c == 46 {
+            dot = i as u8;
+        }
+        i++;
+    }
+    i = 0;
+    loop {
+        if i >= K2_WANT_LEN as u16 {
+            break;
+        }
+        if n >= 2 {
+            break;
+        }
+        let c: u8 = k2_upper(K2_WANT[i]);
+        if k2_plain(c) != 0 {
+            K2_ALIAS[n as u16] = c;
+            n++;
+        }
+        i++;
+    }
+    loop {
+        if n >= 2 {
+            break;
+        }
+        K2_ALIAS[n as u16] = 95;
+        n++;
+    }
+    i = 0;
+    loop {
+        if i == 4 {
+            break;
+        }
+        let h: u8 = (sum >> 12) as u8;
+        if h < 10 {
+            K2_ALIAS[2 + i] = 48 + h;
+        } else {
+            K2_ALIAS[2 + i] = 55 + h;
+        }
+        sum = sum << 4;
+        i++;
+    }
+    K2_ALIAS[6] = 126;
+    if dot != 0 {
+        n = 8;
+        i = (dot as u16) + 1;
+        loop {
+            if i >= K2_WANT_LEN as u16 {
+                break;
+            }
+            if n >= 11 {
+                break;
+            }
+            let c: u8 = k2_upper(K2_WANT[i]);
+            if k2_plain(c) != 0 {
+                K2_ALIAS[n as u16] = c;
+                n++;
+            }
+            i++;
+        }
+    }
+}
+
+fn k2_long_piece(at @ X: u16) {
+    let seq: u8 = k2_load_byte(K2_SEC_BASE + X);
+    let n: u8 = seq & 0x1F;
+    if (seq & 0x40) != 0 {
+        let mut i: u16 = 0;
+        loop {
+            if i == 53 {
+                break;
+            }
+            K2_LNAME[i] = 0;
+            i++;
+        }
+        K2_LCLUS.copy(&K2_AT_CLUS);
+        K2_LSECT = K2_AT_SECT;
+        K2_LAT = X;
+        K2_LSTATE = 1;
+    } else {
+        if n + 1 != K2_LNEXT {
+            K2_LSTATE = 2;
+        }
+    }
+    K2_LNEXT = n;
+    if n == 0 {
+        K2_LSTATE = 2;
+    }
+    if n > 4 {
+        K2_LSTATE = 2;
+    }
+    if K2_LSTATE != 1 {
+        return;
+    }
+    let from: u8 = n - 1;
+    let to: u8 = (from << 3) + (from << 2) + from;
+    let mut i: u16 = 0;
+    loop {
+        if i == 13 {
+            break;
+        }
+        let p: u16 = X + (K2_LNAME_AT[i] as u16);
+        let ch: u16 = k2_get16(p);
+        if ch == 0 {
+            break;
+        }
+        if ch == 0xFFFF {
+            break;
+        }
+        let slot: u16 = (to as u16) + i;
+        if ch < 256 {
+            K2_LNAME[slot] = ch as u8;
+        } else {
+            K2_LNAME[slot] = 1;
+        }
+        i++;
+    }
+}
+
+fn k2_same_long() -> u8 {
+    let mut i: u16 = 0;
+    loop {
+        if i > K2_WANT_LEN as u16 {
+            return 1;
+        }
+        if k2_upper(K2_LNAME[i]) != k2_upper(K2_WANT[i]) {
+            return 0;
+        }
+        i++;
+    }
+}
+
+fn k2_same_short(at: u16, name: far *u8, n: u8) -> u8 {
+    let mut i: u16 = 0;
+    loop {
+        if i >= n as u16 {
+            return 1;
+        }
+        let a: u8 = k2_upper(k2_load_byte(K2_SEC_BASE + at + i));
+        if a != name[i] {
+            return 0;
+        }
+        i++;
+    }
+}
+
+fn k2_find() -> u8 {
+    let mut ended: u8 = 0;
+    K2_FOUND = 0;
+    K2_ALIAS_USED = 0;
+    K2_DIGITS = 0;
+    K2_LSTATE = 0;
+    K2_SLOTS = 0;
+    K2_AT_SECT = 0;
+    K2_SECTORS = 0;
+    K2_AT_CLUS.copy(&K2_FOLDER);
+    loop {
+        k2_first_sector(&K2_AT_CLUS, &K2_T0);
+        K2_T0.add_u16(K2_AT_SECT as u16);
+        if k2_get_sector(&K2_T0) == 0 {
+            return 0;
+        }
+        K2_SECTORS++;
+        let mut at: u16 = 0;
+        loop {
+            if at >= 512 {
+                break;
+            }
+            let c: u8 = k2_load_byte(K2_SEC_BASE + at);
+            if c == 0 {
+                ended = 1;
+            }
+            if ended != 0 {
+                K2_LSTATE = 0;
+                if K2_SLOTS < K2_NEED {
+                    if K2_SLOTS == 0 {
+                        K2_SLOT_CLUS.copy(&K2_AT_CLUS);
+                        K2_SLOT_SECT = K2_AT_SECT;
+                        K2_SLOT_AT = at;
+                    }
+                    K2_SLOTS++;
+                }
+                if ended != 0 {
+                    if K2_SLOTS >= K2_NEED {
+                        return 1;
+                    }
+                }
+            } else {
+                if c == 0xE5 {
+                    K2_LSTATE = 0;
+                    if K2_SLOTS < K2_NEED {
+                        if K2_SLOTS == 0 {
+                            K2_SLOT_CLUS.copy(&K2_AT_CLUS);
+                            K2_SLOT_SECT = K2_AT_SECT;
+                            K2_SLOT_AT = at;
+                        }
+                        K2_SLOTS++;
+                    }
+                    if ended != 0 {
+                        if K2_SLOTS >= K2_NEED {
+                            return 1;
+                        }
+                    }
+                } else {
+                    if K2_SLOTS < K2_NEED {
+                        K2_SLOTS = 0;
+                    }
+                    let attr: u8 = k2_load_byte(K2_SEC_BASE + at + 11);
+                    if (attr & 0x0F) == 0x0F {
+                        k2_long_piece(at);
+                    } else {
+                        if (attr & 0x08) == 0 {
+                            let mut hit: u8 = 0;
+                            if K2_IS83 != 0 {
+                                if k2_same_short(at, &K2_WANT83 as far *u8, 11) != 0 {
+                                    hit = 1;
+                                }
+                            }
+                            let mut ok: u8 = 0;
+                            if K2_LSTATE == 1 {
+                                ok = k2_same_long();
+                            } else {
+                                if K2_LSTATE == 0 {
+                                    if hit != 0 {
+                                        ok = 1;
+                                    }
+                                }
+                            }
+                            if ok != 0 {
+                                K2_FOUND = 1;
+                                K2_FOUND_SECTOR.copy(&K2_CACHED);
+                                K2_FOUND_AT = at;
+                                K2_FOUND_ATTR = attr;
+                                let lo: u16 = k2_get16(at + 26);
+                                let hi: u16 = k2_get16(at + 20);
+                                K2_FOUND_CLUS.lo = lo;
+                                K2_FOUND_CLUS.hi = hi & 0x0FFF;
+                                return 1;
+                            }
+                            if hit != 0 {
+                                K2_ALIAS_USED = 1;
+                            }
+                            if K2_NEED > 1 {
+                                if k2_same_short(at, &K2_ALIAS as far *u8, 7) != 0 {
+                                    let d: u8 = k2_load_byte(K2_SEC_BASE + at + 7);
+                                    if d >= 49 {
+                                        if d <= 56 {
+                                            K2_DIGITS = K2_DIGITS | shl8(1, (d - 49) as u16);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        K2_LSTATE = 0;
+                    }
+                }
+            }
+            at = at + 32;
+        }
+        K2_AT_SECT++;
+        if K2_AT_SECT == K2_PER_CLUS {
+            K2_T0.copy(&K2_AT_CLUS);
+            if k2_next_cluster(&K2_T0) == 0 {
+                return 0;
+            }
+            if K2_T0.lo == 0 {
+                if K2_T0.hi == 0 {
+                    return 1;
+                }
+            }
+            K2_AT_CLUS.copy(&K2_T0);
+            K2_AT_SECT = 0;
+        }
+    }
+}
+
+fn k2_step() -> u8 {
+    K2_STEP_AT = K2_STEP_AT + 32;
+    if K2_STEP_AT == 512 {
+        K2_STEP_AT = 0;
+        K2_STEP_SECT++;
+        if K2_STEP_SECT == K2_PER_CLUS {
+            K2_STEP_SECT = 0;
+            return k2_next_cluster(&K2_STEP_CLUS);
+        }
+    }
+    return 1;
+}
+
+fn k2_grow_folder() -> u8 {
+    if K2_SECTORS >= 4096 {
+        return k2_fail(K2_FILE_CARD_FULL);
+    }
+    if k2_take_cluster() == 0 {
+        return 0;
+    }
+    if k2_flush() == 0 {
+        return 0;
+    }
+    K2_CACHED.copy(&K2_NONE);
+    k2_param[0] = K2_SEC_BASE as u8;
+    k2_param[1] = (K2_SEC_BASE >> 8) as u8;
+    k2_param[2] = 0x00;
+    k2_param[3] = 0x02;
+    k2_fill_bank0(0);
+    k2_first_sector(&K2_N, &K2_T0);
+    let mut i: u8 = 0;
+    loop {
+        if i == K2_PER_CLUS {
+            break;
+        }
+        K2_T1.copy(&K2_T0);
+        K2_T1.add_u16(i as u16);
+        if k2_put_sector(&K2_T1) == 0 {
+            return 0;
+        }
+        i++;
+    }
+    if k2_set_fat(&K2_AT_CLUS, &K2_N) == 0 {
+        return 0;
+    }
+    if K2_SLOTS == 0 {
+        K2_SLOT_CLUS.copy(&K2_N);
+        K2_SLOT_SECT = 0;
+        K2_SLOT_AT = 0;
+    }
+    return k2_flush();
+}
+
+fn k2_put_file(at @ X: u16) {
+    k2_put16(K2_FIRST.hi, X + 20);
+    k2_put16(0, X + 22);
+    k2_put16(K2_DATE, X + 24);
+    k2_put16(K2_FIRST.lo, X + 26);
+    k2_put32(&K2_SIZE, X + 28);
+    K2_DIRTY = 1;
+}
+
+fn k2_new_entry() -> u8 {
+    if K2_SLOTS < K2_NEED {
+        if k2_grow_folder() == 0 {
+            return 0;
+        }
+    }
+    let mut use_alias: u8 = 0;
+    if K2_ONLY83 == 0 {
+        let mut n: u8 = 0;
+        loop {
+            if n >= 8 {
+                return k2_fail(K2_FILE_BAD_NAME);
+            }
+            if (K2_DIGITS & shl8(1, n as u16)) == 0 {
+                break;
+            }
+            n++;
+        }
+        K2_ALIAS[7] = 49 + n;
+        use_alias = 1;
+    }
+    let mut sum: u8 = 0;
+    let mut i: u16 = 0;
+    loop {
+        if i == 11 {
+            break;
+        }
+        let mut ch: u8 = K2_WANT83[i];
+        if use_alias != 0 {
+            ch = K2_ALIAS[i];
+        }
+        let lo: u8 = sum >> 1;
+        let hi: u8 = sum << 7;
+        sum = (lo | hi) + ch;
+        i++;
+    }
+    K2_STEP_CLUS.copy(&K2_SLOT_CLUS);
+    K2_STEP_SECT = K2_SLOT_SECT;
+    K2_STEP_AT = K2_SLOT_AT;
+    let mut k: u8 = K2_NEED - 1;
+    loop {
+        if k == 0 {
+            break;
+        }
+        k2_first_sector(&K2_STEP_CLUS, &K2_T0);
+        K2_T0.add_u16(K2_STEP_SECT as u16);
+        if k2_get_sector(&K2_T0) == 0 {
+            return 0;
+        }
+        i = 0;
+        loop {
+            if i == 32 {
+                break;
+            }
+            k2_store_byte(0, K2_SEC_BASE + K2_STEP_AT + i);
+            i++;
+        }
+        if k == K2_NEED - 1 {
+            k2_store_byte(k | 0x40, K2_SEC_BASE + K2_STEP_AT);
+        } else {
+            k2_store_byte(k, K2_SEC_BASE + K2_STEP_AT);
+        }
+        k2_store_byte(0x0F, K2_SEC_BASE + K2_STEP_AT + 11);
+        k2_store_byte(sum, K2_SEC_BASE + K2_STEP_AT + 13);
+        let from: u8 = k - 1;
+        let base: u8 = (from << 3) + (from << 2) + from;
+        i = 0;
+        loop {
+            if i == 13 {
+                break;
+            }
+            let nm: u8 = base + (i as u8);
+            let p: u16 = K2_STEP_AT + (K2_LNAME_AT[i] as u16);
+            if nm < K2_WANT_LEN {
+                k2_put16(K2_WANT[nm as u16] as u16, p);
+            } else {
+                if nm == K2_WANT_LEN {
+                    k2_put16(0, p);
+                } else {
+                    k2_put16(0xFFFF, p);
+                }
+            }
+            i++;
+        }
+        K2_DIRTY = 1;
+        if k2_step() == 0 {
+            return 0;
+        }
+        k--;
+    }
+    k2_first_sector(&K2_STEP_CLUS, &K2_T0);
+    K2_T0.add_u16(K2_STEP_SECT as u16);
+    if k2_get_sector(&K2_T0) == 0 {
+        return 0;
+    }
+    i = 0;
+    loop {
+        if i == 32 {
+            break;
+        }
+        if i < 11 {
+            let mut ch: u8 = K2_WANT83[i];
+            if use_alias != 0 {
+                ch = K2_ALIAS[i];
+            }
+            k2_store_byte(ch, K2_SEC_BASE + K2_STEP_AT + i);
+        } else {
+            k2_store_byte(0, K2_SEC_BASE + K2_STEP_AT + i);
+        }
+        i++;
+    }
+    k2_store_byte(0x20, K2_SEC_BASE + K2_STEP_AT + 11);
+    k2_put16(K2_DATE, K2_STEP_AT + 16);
+    k2_put16(K2_DATE, K2_STEP_AT + 18);
+    k2_put_file(K2_STEP_AT);
+    return 1;
+}
+
+fn k2_change_dir(path: far *u8) -> u8 {
+    if k2_begin_volume() == 0 {
+        return 0;
+    }
+    K2_T1.copy(&K2_FOLDER);
+    K2_NEED = 0;
+    let mut p: far *u8 = path;
+    if *p == 47 {
+        K2_FOLDER.copy(&K2_VOL_ROOT);
+        k2_vol_put32(K2_VOL_OFF_FOLDER, &K2_FOLDER);
+        p = p + 1;
+    }
+    loop {
+        if *p == 0 {
+            return 1;
+        }
+        let mut n: u8 = 0;
+        loop {
+            let c: u8 = *p;
+            if c == 0 {
+                break;
+            }
+            if c == 47 {
+                break;
+            }
+            if n == 52 {
+                break;
+            }
+            K2_PART[n as u16] = c;
+            n++;
+            p = p + 1;
+        }
+        K2_PART[n as u16] = 0;
+        let mut ok: u8 = 0;
+        if *p == 0 {
+            ok = 1;
+        }
+        if *p == 47 {
+            ok = 1;
+            p = p + 1;
+        }
+        if ok != 0 {
+            if n == 0 {
+                continue;
+            }
+        }
+        if ok != 0 {
+            if K2_PART[0] == 46 {
+                if K2_FOLDER.lo == K2_VOL_ROOT.lo {
+                    if K2_FOLDER.hi == K2_VOL_ROOT.hi {
+                        if n == 1 {
+                            continue;
+                        }
+                        if n == 2 {
+                            if K2_PART[1] == 46 {
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if ok == 0 {
+            k2_fail(K2_FILE_NOT_FOUND);
+        } else {
+            if k2_want_name(&K2_PART as far *u8) == 0 {
+                k2_fail(K2_FILE_NOT_FOUND);
+            } else {
+                if k2_find() == 0 {
+                    k2_fail(K2_FILE_NOT_FOUND);
+                } else {
+                    if K2_FOUND != 0 {
+                        if (K2_FOUND_ATTR & 0x10) == 0 {
+                            k2_fail(K2_FILE_NOT_FOUND);
+                        }
+                    } else {
+                        k2_fail(K2_FILE_NOT_FOUND);
+                    }
+                }
+            }
+        }
+        if K2_LOAD_ERROR != 0 {
+            K2_FOLDER.copy(&K2_T1);
+            k2_vol_put32(K2_VOL_OFF_FOLDER, &K2_FOLDER);
+            return 0;
+        }
+        if K2_FOUND_CLUS.lo == 0 {
+            if K2_FOUND_CLUS.hi == 0 {
+                K2_FOLDER.copy(&K2_VOL_ROOT);
+            } else {
+                K2_FOLDER.copy(&K2_FOUND_CLUS);
+            }
+        } else {
+            K2_FOLDER.copy(&K2_FOUND_CLUS);
+        }
+        k2_vol_put32(K2_VOL_OFF_FOLDER, &K2_FOLDER);
+    }
+}
+
+fn k2_load_dir(dst: far *u8, max @ X: u16) -> u16 {
+    if k2_begin() == 0 {
+        return 0;
+    }
+    k2_param[0] = dst as u8;
+    k2_param[1] = ((dst as u16) >> 8) as u8;
+    k2_param[2] = dst.bank_byte();
+    k2_param[3] = X as u8;
+    k2_param[4] = (X >> 8) as u8;
+    k2_param[5] = 0;
+    if k2_folder_list() != 0 {
+        return 0;
+    }
+    return (k2_param[2] as u16) | ((k2_param[3] as u16) << 8);
+}
+
+fn k2_create(name: far *u8) -> u8 {
+    if k2_begin_writing() == 0 {
+        return 0;
+    }
+    if k2_copy_name(name) == 0 {
+        return k2_fail(K2_FILE_BAD_NAME);
+    }
+    if k2_want_name(&K2_FNAME as far *u8) == 0 {
+        return k2_fail(K2_FILE_BAD_NAME);
+    }
+    if k2_good_name() == 0 {
+        return k2_fail(K2_FILE_BAD_NAME);
+    }
+    K2_NEED = 1;
+    if K2_ONLY83 == 0 {
+        let mut q: u8 = 1;
+        let mut rest: u8 = K2_WANT_LEN + 12;
+        loop {
+            if rest < 13 {
+                break;
+            }
+            rest = rest - 13;
+            q++;
+        }
+        K2_NEED = q;
+        k2_make_alias();
+    }
+    if k2_find() == 0 {
+        return 0;
+    }
+    if K2_FOUND != 0 {
+        if (K2_FOUND_ATTR & 0x11) != 0 {
+            return k2_fail(K2_FILE_LOCKED);
+        }
+    }
+    if K2_FOUND == 0 {
+        if K2_ALIAS_USED != 0 {
+            return k2_fail(K2_FILE_BAD_NAME);
+        }
+    }
+    K2_FIRST.lo = 0;
+    K2_FIRST.hi = 0;
+    K2_LAST.lo = 0;
+    K2_LAST.hi = 0;
+    K2_SIZE.lo = 0;
+    K2_SIZE.hi = 0;
+    K2_LEFT = 0;
+    K2_FAILED = 0;
+    K2_WRITING = 1;
+    return 1;
+}
+
+fn k2_write_part() -> u8 {
+    loop {
+        if K2_WLEN == 0 {
+            return 1;
+        }
+        let at: u16 = K2_SIZE.lo & 511;
+        let mut n: u16 = 512 - at;
+        if at == 0 {
+            if K2_LEFT == 0 {
+                if k2_take_cluster() == 0 {
+                    return 0;
+                }
+                if K2_FIRST.lo == 0 {
+                    if K2_FIRST.hi == 0 {
+                        K2_FIRST.copy(&K2_N);
+                    } else {
+                        if k2_set_fat(&K2_LAST, &K2_N) == 0 {
+                            return 0;
+                        }
+                    }
+                } else {
+                    if k2_set_fat(&K2_LAST, &K2_N) == 0 {
+                        return 0;
+                    }
+                }
+                K2_LAST.copy(&K2_N);
+                k2_first_sector(&K2_N, &K2_SECTOR);
+                K2_LEFT = K2_PER_CLUS;
+            }
+            if k2_flush() == 0 {
+                return 0;
+            }
+            K2_CACHED.copy(&K2_NONE);
+        }
+        if K2_WLEN < n {
+            n = K2_WLEN;
+        }
+        k2_param[0] = K2_SRC as u8;
+        k2_param[1] = ((K2_SRC as u16) >> 8) as u8;
+        k2_param[2] = K2_SRC.bank_byte();
+        let dest: u16 = K2_SEC_BASE + at;
+        k2_param[3] = dest as u8;
+        k2_param[4] = (dest >> 8) as u8;
+        k2_param[5] = n as u8;
+        k2_param[6] = (n >> 8) as u8;
+        k2_copy_to_bank0();
+        K2_SRC = K2_SRC + n;
+        K2_WLEN = K2_WLEN - n;
+        K2_SIZE.add_u16(n);
+        if at + n == 512 {
+            if k2_put_sector(&K2_SECTOR) == 0 {
+                return 0;
+            }
+            K2_SECTOR.add_u16(1);
+            K2_LEFT--;
+        }
+    }
+}
+
+fn k2_write(src: far *u8, len @ X: u16) -> u8 {
+    if K2_WRITING == 0 {
+        return k2_fail(K2_FILE_NOT_OPEN);
+    }
+    if K2_FAILED == 0 {
+        K2_SRC = src;
+        K2_WLEN = X;
+        if k2_write_part() == 0 {
+            K2_FAILED = 1;
+        }
+    }
+    if K2_FAILED != 0 {
+        return 0;
+    }
+    return 1;
+}
+
+fn k2_do_finish() -> u8 {
+    let at: u16 = K2_SIZE.lo & 511;
+    if at != 0 {
+        k2_param[0] = (K2_SEC_BASE + at) as u8;
+        k2_param[1] = ((K2_SEC_BASE + at) >> 8) as u8;
+        let fill: u16 = 512 - at;
+        k2_param[2] = fill as u8;
+        k2_param[3] = (fill >> 8) as u8;
+        k2_fill_bank0(0);
+        if k2_put_sector(&K2_SECTOR) == 0 {
+            return 0;
+        }
+    }
+    if k2_flush() == 0 {
+        return 0;
+    }
+    if K2_FOUND != 0 {
+        if k2_get_sector(&K2_FOUND_SECTOR) == 0 {
+            return 0;
+        }
+        k2_put_file(K2_FOUND_AT);
+        let attr: u8 = K2_FOUND_ATTR | 0x20;
+        k2_store_byte(attr, K2_SEC_BASE + K2_FOUND_AT + 11);
+    } else {
+        if k2_new_entry() == 0 {
+            return 0;
+        }
+    }
+    return k2_flush();
+}
+
+fn k2_finish() -> u8 {
+    if K2_WRITING == 0 {
+        return k2_fail(K2_FILE_NOT_OPEN);
+    }
+    let mut ok: u8 = 0;
+    if K2_FAILED == 0 {
+        if k2_do_finish() != 0 {
+            ok = 1;
+        }
+    }
+    K2_WRITING = 0;
+    if ok != 0 {
+        if K2_FOUND != 0 {
+            if k2_free_chain(&K2_FOUND_CLUS) == 0 {
+                return 0;
+            }
+        }
+        return k2_end_writing();
+    }
+    let why: u8 = K2_LOAD_ERROR;
+    if why == K2_FILE_CARD_FULL {
+        if k2_free_chain(&K2_FIRST) != 0 {
+            k2_end_writing();
+        }
+    } else {
+        if why == K2_FILE_BAD_NAME {
+            if k2_free_chain(&K2_FIRST) != 0 {
+                k2_end_writing();
+            }
+        }
+    }
+    return k2_fail(why);
+}
+
+fn k2_save_file(name: far *u8, src: far *u8, len @ X: u16) -> u8 {
+    let n: u16 = X;
+    if k2_create(name) == 0 {
+        return 0;
+    }
+    k2_write(src, n);
+    return k2_finish();
+}
+
+fn k2_delete(name: far *u8) -> u8 {
+    if k2_begin_writing() == 0 {
+        return 0;
+    }
+    K2_NEED = 0;
+    if k2_copy_name(name) == 0 {
+        return k2_fail(K2_FILE_BAD_NAME);
+    }
+    if k2_want_name(&K2_FNAME as far *u8) == 0 {
+        return k2_fail(K2_FILE_BAD_NAME);
+    }
+    if k2_good_name() == 0 {
+        return k2_fail(K2_FILE_BAD_NAME);
+    }
+    if k2_find() == 0 {
+        return 0;
+    }
+    if K2_FOUND == 0 {
+        return k2_fail(K2_FILE_NOT_FOUND);
+    }
+    if (K2_FOUND_ATTR & 0x11) != 0 {
+        return k2_fail(K2_FILE_LOCKED);
+    }
+    if K2_LSTATE == 1 {
+        K2_STEP_CLUS.copy(&K2_LCLUS);
+        K2_STEP_SECT = K2_LSECT;
+        K2_STEP_AT = K2_LAT;
+        loop {
+            k2_first_sector(&K2_STEP_CLUS, &K2_T0);
+            K2_T0.add_u16(K2_STEP_SECT as u16);
+            if k2_get_sector(&K2_T0) == 0 {
+                return 0;
+            }
+            if K2_CACHED.lo == K2_FOUND_SECTOR.lo {
+                if K2_CACHED.hi == K2_FOUND_SECTOR.hi {
+                    if K2_STEP_AT == K2_FOUND_AT {
+                        break;
+                    }
+                }
+            }
+            k2_store_byte(0xE5, K2_SEC_BASE + K2_STEP_AT);
+            K2_DIRTY = 1;
+            if k2_step() == 0 {
+                return 0;
+            }
+        }
+    } else {
+        if k2_get_sector(&K2_FOUND_SECTOR) == 0 {
+            return 0;
+        }
+    }
+    k2_store_byte(0xE5, K2_SEC_BASE + K2_FOUND_AT);
+    K2_DIRTY = 1;
+    if k2_flush() == 0 {
+        return 0;
+    }
+    if k2_free_chain(&K2_FOUND_CLUS) == 0 {
+        return 0;
+    }
+    return k2_end_writing();
+}

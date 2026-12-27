@@ -3,6 +3,19 @@
 from r65.cli import TemplateManager
 
 
+def test_k2_platform_writes_k2_cfg_and_pgz_makefile(tmp_path):
+    project = tmp_path / "k2demo"
+    TemplateManager().copy_template("k2", project, "k2demo")
+    manifest = (project / "r65.toml").read_text()
+    assert 'cfg  = ["k2"]' in manifest
+    assert (project / "src" / "main.r65").is_file()
+    make = (project / "Makefile").read_text()
+    assert "--target k2" in make
+    assert "pgz" in make.lower()
+    assert (project / "tests" / "test_demo.py").is_file()
+    assert not (project / "src" / "tests").exists()
+
+
 def test_snes_tests_dir_lands_in_project_root(tmp_path):
     project = tmp_path / "demo"
     TemplateManager().copy_template("snes", project, "demo")

@@ -1064,8 +1064,10 @@ class ASTBuilder(Transformer):
     def include_stmt(self, tree):
         """Include statement."""
         items = self._filter_tokens(tree.children, keep_types={'STRING'})
-        path = items[0].value.strip('"')  # Remove quotes
-        return ast.IncludeStmt(path=path, source_loc=self._make_source_loc(tree.meta))
+        attrs, idx = self._collect_attributes(items, 0)
+        path = items[idx].value.strip('"')  # Remove quotes
+        return ast.IncludeStmt(path=path, attributes=attrs,
+                               source_loc=self._make_source_loc(tree.meta))
 
     @v_args(tree=True)
     def include_asm_stmt(self, tree):

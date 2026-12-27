@@ -83,7 +83,7 @@ class TemplateManager:
 
         # The manifest: stdlib is a package dependency on its GitHub release,
         # seeded with the installed copy so the first build needs no network
-        self._write_manifest(target_dir, project_name)
+        self._write_manifest(target_dir, project_name, platform=platform)
         self._seed_stdlib(target_dir)
 
         # Copy template files to src directory
@@ -175,7 +175,8 @@ class TemplateManager:
         write_lock(target_dir / LOCK_FILENAME,
                    {"stdlib": LockedPackage("stdlib", parse_version(version), source)})
 
-    def _write_manifest(self, target_dir: Path, project_name: str):
+    def _write_manifest(self, target_dir: Path, project_name: str,
+                        platform: str = 'snes'):
         from r65.pkg.cli import caret_of
         from r65.pkg.version import parse_version
         repository, version = self.stdlib_release()
@@ -183,6 +184,7 @@ class TemplateManager:
         name = re.sub(r'[^A-Za-z0-9_-]', '-', project_name).strip('-') or 'game'
         if name[0].isdigit():
             name = 'game-' + name
+        cfg = "k2" if platform == "k2" else "snes"
         (target_dir / "r65.toml").write_text(
             "[package]\n"
             f'name    = "{name}"\n'
@@ -190,7 +192,7 @@ class TemplateManager:
             "\n"
             "[bin]\n"
             'main = "src/main.r65"\n'
-            'cfg  = ["snes"]\n'
+            f'cfg  = ["{cfg}"]\n'
             "\n"
             "[dependencies]\n"
             f'stdlib = {{ git = "{repository}", version = "{caret_of(parse_version(version))}" }}\n',
@@ -215,7 +217,7 @@ def init_command(args):
         print(f"✓ Initialized {args.platform} project in '{target_dir}' (ABI: {abi})")
         print(f"  Next steps:")
         print(f"    cd {target_dir}")
-        print(f"    make             # Fetch stdlib and build the ROM")
+        print(f"    make             # Fetch stdlib and build")
         print(f"    make run         # Run with emulator")
         
     except R65XError as e:
@@ -252,7 +254,7 @@ examples:
     init_parser = subparsers.add_parser('init', help='Initialize new project')
     init_parser.add_argument('--platform',
                            default='snes',
-                           choices=['snes'],
+                           choices=['snes', 'k2'],
                            help='Target platform (default: snes)')
     init_parser.add_argument('--abi',
                            choices=ABI_CHOICES,
