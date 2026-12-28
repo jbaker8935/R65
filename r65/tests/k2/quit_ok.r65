@@ -1,0 +1,23 @@
+// k2_quit restores the kernel and software-resets to 6502 emulation.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/irq.r65")
+
+static MSG: [u8; 4] = "BYE\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    k2_puts(&MSG as far *u8);
+    // Hold the screen so the harness can see BYE before reset.
+    let mut n: u8 = 0;
+    while n < 120 {
+        k2_wait_frame();
+        n = n + 1;
+    }
+    k2_quit();
+}

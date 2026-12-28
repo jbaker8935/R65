@@ -1,0 +1,32 @@
+// Spike: sprite slot 64 uses IO_CTRL bit 6 (bank 1 of the sprite file).
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/video.r65")
+include!("stdlib/k2/sprite.r65")
+
+static OK: [u8; 3] = "OK\0";
+static BAD: [u8; 5] = "FAIL\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_vicky_init();
+    k2_sprite_put(64, 0x020000 as far *u8, 16, 0, 0, 40, 50);
+    k2_spr_bank(1);
+    let r: far *u8 = 0xF01900 as far *u8;
+    let ctl: u8 = *r;
+    let xl: u8 = r[4];
+    let yl: u8 = r[6];
+    k2_goto(0, 0);
+    if (ctl & 1) != 0 && xl == 40 && yl == 50 {
+        k2_puts(&OK as far *u8);
+    } else {
+        k2_puts(&BAD as far *u8);
+    }
+    loop {
+        k2_wait_frame();
+    }
+}

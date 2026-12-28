@@ -1,0 +1,31 @@
+// Spike: auto #[ram] lives at $080000+, not on Vicky graphics RAM.
+include!("stdlib/k2/screen.r65")
+
+static OK: [u8; 3] = "OK\0";
+static BAD: [u8; 5] = "FAIL\0";
+
+#[ram]
+static mut BUF: [u8; 4];
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    BUF[0] = 0xA5;
+    BUF[1] = 0x5A;
+    BUF[2] = 0xC3;
+    BUF[3] = 0x3C;
+    let p: far *u8 = &BUF as far *u8;
+    if p.bank_byte() >= 0x08 && BUF[0] == 0xA5 && BUF[1] == 0x5A && BUF[3] == 0x3C {
+        k2_puts(&OK as far *u8);
+    } else {
+        k2_puts(&BAD as far *u8);
+    }
+    loop {
+        k2_wait_frame();
+    }
+}

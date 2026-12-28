@@ -1,0 +1,45 @@
+// Spike: VIA Timer 1 IRQ through the CRT far-dispatch (near hook).
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/irq.r65")
+include!("stdlib/k2/timer.r65")
+
+static OK: [u8; 3] = "OK\0";
+
+union Hook {
+    f: near fn(),
+    w: u16,
+}
+
+#[lowram]
+static mut N: u8;
+#[lowram]
+static mut HOOK: Hook;
+
+#[stack(0x1000, 0x1FFF)]
+
+near fn on_via() {
+    K2_VIA_IFR = K2_VIA_T1_BIT;
+    N++;
+}
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    N = 0;
+    HOOK.f = on_via;
+    k2_set_via_irq(HOOK.w);
+    k2_via_t1_start();
+    loop {
+        k2_wait_frame();
+        if N != 0 {
+            k2_via_t1_stop();
+            k2_goto(0, 0);
+            k2_puts(&OK as far *u8);
+            loop {
+                k2_wait_frame();
+            }
+        }
+    }
+}

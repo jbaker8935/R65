@@ -1,0 +1,27 @@
+// CRT must clear auto #[ram] in bank $08. MAME SRAM starts at 0, so this is
+// a smoke test; real K2 RAM is garbage until the stub MVNs bank $08.
+include!("stdlib/k2/screen.r65")
+
+static OK: [u8; 3] = "OK\0";
+static BAD: [u8; 5] = "FAIL\0";
+
+#[ram]
+static mut FLAG: u8;
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    if FLAG == 0 {
+        k2_puts(&OK as far *u8);
+    } else {
+        k2_puts(&BAD as far *u8);
+    }
+    loop {
+        k2_wait_frame();
+    }
+}

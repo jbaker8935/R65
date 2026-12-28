@@ -24,6 +24,19 @@ local function r8(a) return mem():read_u8(a) end
 local function w8(a, v) mem():write_u8(a, v & 255) end
 local function r16(a) return r8(a) + r8(a + 1) * 256 end
 
+local function fill_mem(addr, n, v)
+    v = v & 255
+    for i = 0, n - 1 do
+        w8(addr + i, v)
+        if i > 0 and (i % 4096) == 0 then
+            emu.wait(0)
+        end
+    end
+    log(string.format(
+        "fill $%06X x%d = $%02X readback=$%02X mem0=$%02X mem2000=$%02X",
+        addr, n, v, r8(addr), r8(0), r8(0x2000)))
+end
+
 local function dump_cpu()
     local cpu = manager.machine.devices[":maincpu"]
     if not cpu then
@@ -176,6 +189,15 @@ if not job.skip_boot then
         enter:clear_value()
     end
     emu.wait(job.prompt_wait or 2)
+    for _, cmd in ipairs(job.PRE_COMMANDS or {}) do
+        if cmd.op == "fill" then
+            fill_mem(cmd.addr, cmd.bytes or 1, cmd.value or 0)
+        elseif cmd.op == "poke" then
+            w8(cmd.addr, cmd.value)
+        else
+            die("pre_command " .. tostring(cmd.op) .. " is not fill/poke")
+        end
+    end
     if APP and APP ~= "" then
         emu.keypost("/- " .. APP .. "\n")
         if enter then
@@ -277,6 +299,8 @@ for _, cmd in ipairs(job.COMMANDS or {}) do
             log("mouse_move: no axis ports; skipped")
         end
         if cmd.after then emu.wait(cmd.after) end
+    elseif op == "fill" then
+        fill_mem(cmd.addr, cmd.bytes or 1, cmd.value or 0)
     elseif op == "poke" then
         w8(cmd.addr, cmd.value)
     elseif op == "snapshot" then

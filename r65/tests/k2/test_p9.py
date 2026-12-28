@@ -59,7 +59,8 @@ def test_bank1_image_has_two_chunks(tmp_path):
     # Two data chunks: bank 0 at $2000, bank 1 at $012000
     assert pgz[0:1] == b"Z"
     assert int.from_bytes(pgz[1:4], "little") == 0x2000
-    second = 1 + 3 + 3 + BANK_SIZE
+    n0 = int.from_bytes(pgz[4:7], "little")
+    second = 1 + 3 + 3 + n0
     assert int.from_bytes(pgz[second:second + 3], "little") == 0x012000
 
 

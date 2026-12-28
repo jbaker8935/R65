@@ -1,0 +1,173 @@
+// 80x30 memory-text (8x16 cells). Include mem.r65 first.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+
+const K2_MT_COLS: u8 = 80;
+const K2_MT_ROWS: u8 = 30;
+const K2_MT_PLANE: u16 = 9600;
+const K2_MT_FONT_UI: u8 = 0;
+const K2_MT_FONT_ROBOT: u8 = 1;
+const K2_MT_BG_PANEL: u8 = 7;
+const K2_MT_BG_BTN: u8 = 8;
+const K2_MT_BG_HOT: u8 = 9;
+const K2_MT_BG_OFF: u8 = 10;
+const K2_MT_BG_ARMED: u8 = 11;
+const K2_MT_BG_BANNER: u8 = 12;
+
+#[ram(0x060000)]
+static mut K2_MT_TEXT: [u8; 9600];
+#[ram(0x062600)]
+static mut K2_MT_COLOR: [u8; 9600];
+#[lowram]
+static mut K2_MT_LUT_SCRATCH: [u8; 4];
+
+#[hw(0xF01300)]
+static mut K2_MT_CTRL: u8;
+#[hw(0xF01301)]
+static mut K2_MT_CUR: u8;
+#[hw(0xF01302)]
+static mut K2_MT_CUR_X: u8;
+#[hw(0xF01303)]
+static mut K2_MT_CUR_Y: u8;
+#[hw(0xF01304)]
+static mut K2_MT_TEXT_L: u8;
+#[hw(0xF01305)]
+static mut K2_MT_TEXT_M: u8;
+#[hw(0xF01306)]
+static mut K2_MT_TEXT_H: u8;
+#[hw(0xF01308)]
+static mut K2_MT_COL_L: u8;
+#[hw(0xF01309)]
+static mut K2_MT_COL_M: u8;
+#[hw(0xF0130A)]
+static mut K2_MT_COL_H: u8;
+#[hw(0xF01010)]
+static mut K2_CLASSIC_CUR: u8;
+
+#[lowram]
+static mut K2_DBG_TCLEAR: u16;
+#[lowram]
+static mut K2_DBG_PUTC: u16;
+
+fn k2_mt_lut(idx @ A: u8, r: u8, g: u8, b: u8) {
+    let o: u16 = (idx as u16) << 2;
+    let p: far *u8 = &K2_MT_LUT_SCRATCH as far *u8;
+    K2_MT_LUT_SCRATCH[0] = b;
+    K2_MT_LUT_SCRATCH[1] = g;
+    K2_MT_LUT_SCRATCH[2] = r;
+    K2_MT_LUT_SCRATCH[3] = 0;
+    k2_copy((0xF08000 as far *u8) + o, p, 4);
+    k2_copy((0xF08800 as far *u8) + o, p, 4);
+}
+
+fn k2_mt_install_font(src: far *u8) {
+    k2_copy(0xF0A000 as far *u8, src, 8192);
+}
+
+fn k2_mt_init() {
+    K2_MT_CTRL = 0x03;
+    K2_MT_CUR = 0x40;
+    K2_MT_TEXT_L = 0x00;
+    K2_MT_TEXT_M = 0x00;
+    K2_MT_TEXT_H = 0x06;
+    K2_MT_COL_L = 0x00;
+    K2_MT_COL_M = 0x26;
+    K2_MT_COL_H = 0x06;
+    k2_mt_lut(0, 0, 0, 0);
+    k2_mt_lut(1, 216, 221, 232);
+    k2_mt_lut(2, 182, 255, 90);
+    k2_mt_lut(3, 255, 180, 58);
+    k2_mt_lut(4, 58, 216, 255);
+    k2_mt_lut(5, 255, 90, 110);
+    k2_mt_lut(6, 125, 132, 150);
+    k2_mt_lut(7, 27, 31, 41);
+    k2_mt_lut(K2_MT_BG_BTN, 42, 49, 66);
+    k2_mt_lut(K2_MT_BG_HOT, 58, 74, 48);
+    k2_mt_lut(K2_MT_BG_OFF, 34, 38, 46);
+    k2_mt_lut(K2_MT_BG_ARMED, 42, 64, 48);
+    k2_mt_lut(K2_MT_BG_BANNER, 12, 14, 20);
+    k2_mt_clear();
+    K2_CLASSIC_CUR = 0;
+    K2_MT_CUR = 0x40;
+    K2_MT_CUR_X = 0;
+    K2_MT_CUR_Y = 31;
+}
+
+fn k2_mt_cell(x @ A: u8, y: u8) -> u16 {
+    let yy: u16 = y as u16;
+    return ((yy << 6) + (yy << 4) + (x as u16)) << 1;
+}
+
+fn k2_mt_putc(x @ A: u8, y: u8, ch: u8, fg: u8, bg: u8, font: u8) {
+    let off: u16 = k2_mt_cell(x, y);
+    let t: far *u8 = &K2_MT_TEXT as far *u8;
+    let c: far *u8 = &K2_MT_COLOR as far *u8;
+    t[off] = ch;
+    t[off + 1] = (font & 1) << 1;   // attribute bit 1 selects the glyph bank
+    c[off] = bg;
+    c[off + 1] = fg;
+    K2_DBG_PUTC = K2_DBG_PUTC + 1;
+}
+
+fn k2_mt_bg(x @ A: u8, y: u8, w: u8, bg: u8) {
+    let mut i: u8 = 0;
+    loop {
+        if i >= w {
+            return;
+        }
+        let off: u16 = k2_mt_cell(x + i, y);
+        let c: far *u8 = &K2_MT_COLOR as far *u8;
+        c[off] = bg;
+        i++;
+    }
+}
+
+fn k2_mt_clear() {
+    k2_fill(&K2_MT_TEXT as far *u8, 0, K2_MT_PLANE);
+    k2_fill(&K2_MT_COLOR as far *u8, 0, K2_MT_PLANE);
+    K2_DBG_TCLEAR = K2_DBG_TCLEAR + 1;
+}
+
+fn k2_mt_save(x @ A: u8, y: u8, w: u8, h: u8, dst: far *u8) {
+    let mut row: u8 = 0;
+    loop {
+        if row >= h {
+            return;
+        }
+        let off: u16 = k2_mt_cell(x, y + row);
+        let n: u16 = (w as u16) << 1;
+        k2_copy(dst, (&K2_MT_TEXT as far *u8) + off, n);
+        dst = dst + n;
+        k2_copy(dst, (&K2_MT_COLOR as far *u8) + off, n);
+        dst = dst + n;
+        row++;
+    }
+}
+
+fn k2_mt_load(x @ A: u8, y: u8, w: u8, h: u8, src: far *u8) {
+    let mut row: u8 = 0;
+    loop {
+        if row >= h {
+            return;
+        }
+        let off: u16 = k2_mt_cell(x, y + row);
+        let n: u16 = (w as u16) << 1;
+        k2_copy((&K2_MT_TEXT as far *u8) + off, src, n);
+        src = src + n;
+        k2_copy((&K2_MT_COLOR as far *u8) + off, src, n);
+        src = src + n;
+        row++;
+    }
+}
+
+fn k2_mt_rows() -> u8 {
+    return K2_MT_ROWS;
+}
+
+fn k2_mt_cell_h() -> u8 {
+    return 16;
+}
+
+fn k2_mt_hw_row(hw_y @ A: u16) -> u8 {
+    return (hw_y >> 4) as u8;
+}

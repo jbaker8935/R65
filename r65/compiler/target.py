@@ -45,6 +45,9 @@ class TargetDesc:
     ram_bank_base: int = WRAM_BANK_START
     ram_bank2_base: int = WRAM_BANK2_START
     extra_link_objs: Tuple[str, ...] = ()
+    # First address handed to auto `#[ram]` (defaults to ram_start). Explicit
+    # `#[ram(addr)]` may still land anywhere in ram_start..ram_end.
+    auto_ram_start: Optional[int] = None
 
     def bank_of(self, addr: int) -> int:
         """Bank byte for MVN / long addressing.
@@ -99,7 +102,8 @@ K2_TARGET = TargetDesc(
     lowram_end=0x1FFF,
     lowram_auto_start=0x0200,
     ram_start=0x020000,
-    ram_end=0x03FFFF,
+    ram_end=0x1FFFFF,
+    auto_ram_start=0x080000,
     default_stack_lower=0x1000,
     default_stack_upper=0x1FFF,
     reserved_dp=((0x00, 0x0F), (0xE0, 0xFF)),

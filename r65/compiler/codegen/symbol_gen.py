@@ -212,19 +212,21 @@ class SymbolDefinitionGenerator:
 
         target = getattr(self.allocator, 'target', None)
         if target is not None and target.name == 'k2':
-            split = target.ram_bank2_base
-            bank_lo = [a for a in allocations if a.address < split]
-            bank_hi = [a for a in allocations if a.address >= split]
-            if bank_lo:
+            by_bank: Dict[int, list] = {}
+            for alloc in allocations:
+                by_bank.setdefault(alloc.address >> 16, []).append(alloc)
+            for cpu_bank in sorted(by_bank):
+                group = by_bank[cpu_bank]
+                bank_base = cpu_bank << 16
+                if cpu_bank > 15:
+                    raise RuntimeError(
+                        f"K2 RAM bank ${cpu_bank:02X} needs a WLA slot "
+                        f"(slots 3-18 cover banks $00-$0F)")
                 self._emit_ram_ramsection(
-                    bank_lo, bank=target.bank_of(target.ram_bank_base),
-                    slot=target.ram_slot, section_name="ram.02",
-                    bank_base=target.ram_bank_base)
-            if bank_hi:
-                self._emit_ram_ramsection(
-                    bank_hi, bank=target.bank_of(target.ram_bank2_base),
-                    slot=target.ram_slot, section_name="ram.03",
-                    bank_base=target.ram_bank2_base)
+                    group, bank=cpu_bank,
+                    slot=target.ram_slot + cpu_bank,
+                    section_name=f"ram.{cpu_bank:02X}",
+                    bank_base=bank_base)
         else:
             # Split into bank $7E and bank $7F groups
             bank_7e = [a for a in allocations if a.address < 0x7F0000]

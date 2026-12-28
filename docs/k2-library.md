@@ -10,6 +10,14 @@ Include what you use:
 include!("stdlib/k2/screen.r65")
 include!("stdlib/k2/input.r65")
 include!("stdlib/k2/file.r65")
+include!("stdlib/k2/mem.r65")
+include!("stdlib/k2/video.r65")
+include!("stdlib/k2/sprite.r65")
+include!("stdlib/k2/tile.r65")
+include!("stdlib/k2/memtext.r65")
+include!("stdlib/k2/irq.r65")
+include!("stdlib/k2/timer.r65")
+include!("stdlib/k2/midi.r65")
 ```
 
 `#[entry]` is exported as `main` and is a near `JSR` from the CRT. Stack
@@ -25,6 +33,10 @@ the 60 Hz counter.
 ## Input (`input.r65`)
 
 Call `k2_input_init` once and `k2_input_update` every frame.
+
+A key can arrive from both the optical matrix and the PS/2 FIFO (MAME `f256k2x`
+does this). The library reports it once, even if the program stalled past the
+key's release.
 
 - Built-in (optical) keyboard `$F01DC0/$F01DC1`, same ROW matrix as VIA1.
 - PS/2 SuperIO `$F01640`: mouse on channel 1 in MAME; keyboard FIFO is filled
@@ -42,16 +54,25 @@ FAT32 through the k2lib `$C000` module (64tass blob, `SEP #$30` wrappers).
 One file at a time. A write appears only at `k2_finish` / `k2_save_file`.
 
 `k2_sd_init`, `k2_open`, `k2_read`, `k2_close`, `k2_file_size`, `k2_file_error`,
-`k2_load_file`, `k2_change_dir`, `k2_load_dir`, `k2_save_file`, `k2_create`,
-`k2_write`, `k2_finish`, `k2_delete`.
+`k2_load_file`, `k2_load_file_at`, `k2_skip`, `k2_change_dir`, `k2_load_dir`,
+`k2_save_file`, `k2_create`, `k2_write`, `k2_finish`, `k2_delete`.
 
 Error numbers match k2lib (`K2_FILE_NOT_FOUND = 5`, card errors `$10+stage`).
 
 ## IRQ and FPU
 
-- `k2/irq.r65`: `k2_set_irq(near addr)` — SOF hook. `#[interrupt]` is still
-  rejected; the CRT owns the vector.
+- `k2/irq.r65`: `k2_set_irq(near addr)` — SOF hook. `k2_set_via_irq` for the
+  VIA line (music). `k2_quit` restores the kernel and software-resets.
+  `#[interrupt]` is still rejected; the CRT owns the vector.
+- `k2/timer.r65`: VIA T1 at 250 Hz, latch 25173 at 6.29375 MHz
+  (`k2_via_t1_start` / `k2_via_t1_stop`).
 - `k2/fpu.r65`: IEEE binary32 at `$F01E80`. Woz-format `F32` stays software.
+- `k2/mem.r65`: `k2_copy` / `k2_fill` (MVN, splits at 64 KB).
+- `k2/video.r65`: Vicky master, CLUT upload, raster wait, sprite-bank bit.
+- `k2/sprite.r65`: sprites 0–127 (`k2_sprite_put`, bank 1 via IO_CTRL bit 6).
+- `k2/tile.r65`: maps 0–2, sets 0–7 (16 px or 8 px).
+- `k2/memtext.r65`: 80×30 8×16 cells at `$060000` / `$062600`.
+- `k2/midi.r65`: SAM2695 FIFO `$F01DA1`.
 
 ## Memory contract
 
@@ -60,8 +81,8 @@ FAT image `$C000`, PARAM `$E0`). Do not allocate `#[zeropage]` at `$E0–$FF`.
 
 ## ABI
 
-Far by default. Extra `#[bank(n)]` is a second 40 KB window loaded at
-`$n2000` as another PGZ chunk. `#[bank(auto)]` is an error.
+Far by default. Extra `#[bank(n)]` / `#[bank(auto)]` is another 40 KB window
+loaded at `$n2000` as another PGZ chunk. Auto `#[ram]` starts at `$080000`.
 
 ## Real K2 checklist
 

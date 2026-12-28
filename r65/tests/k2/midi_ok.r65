@@ -1,0 +1,24 @@
+// Stdlib: SAM2695 FIFO write (MAME is a stub; just prove the store).
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/midi.r65")
+
+static OK: [u8; 3] = "OK\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_midi_out(0xC0);
+    k2_midi_out(0x00);
+    k2_midi_out(0x90);
+    k2_midi_out(0x3C);
+    k2_midi_out(0x40);
+    k2_goto(0, 0);
+    k2_puts(&OK as far *u8);
+    loop {
+        k2_wait_frame();
+    }
+}

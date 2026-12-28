@@ -1,0 +1,31 @@
+// Stdlib: 80x30 memtext write, then report on classic text.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/mem.r65")
+include!("stdlib/k2/video.r65")
+include!("stdlib/k2/memtext.r65")
+
+static OK: [u8; 3] = "OK\0";
+static BAD: [u8; 5] = "FAIL\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_vicky_init();
+    k2_mt_init();
+    k2_mt_putc(0, 0, 'H', 1, 0, 0);
+    k2_mt_putc(1, 0, 'i', 1, 0, 0);
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_goto(0, 0);
+    let t: far *u8 = &K2_MT_TEXT as far *u8;
+    if t[0] == 'H' && t[2] == 'i' {
+        k2_puts(&OK as far *u8);
+    } else {
+        k2_puts(&BAD as far *u8);
+    }
+    loop {
+        k2_wait_frame();
+    }
+}

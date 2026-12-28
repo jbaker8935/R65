@@ -41,8 +41,12 @@ a real K2.
 ## Decisions
 
 1. **One takeover, in the PGZ stub.** Native mode and flat 24-bit memory.
-   Nothing returns to 6502 emulation mode. MicroKernel is not used afterwards.
-   The entry point may be in either mode; the stub is idempotent.
+   MicroKernel is not used while the program runs. When `main` returns, the
+   stub's `k2_quit` restores the kernel at `$E000`, turns memtext off, sets
+   `MSTR1=0` / `MSTR0=1`, writes the software-reset unlock (`$F016A2=$DE`,
+   `$F016A3=$AD`) then `$80`/`0` to `$F016A0`, and `JMP ($FFFC)` in
+   emulation if the poke does not take. `#[entry]` does not return; call
+   `k2_quit`. The stub's own entry is idempotent.
 2. **R65 keeps m8/x16.** Automatic `REP`/`SEP` for `u16`. No compiler mode
    changes. Calypsi's F256 BSP is m16/x16; that mismatch is deliberate.
 3. **The library links as separate WLA-DX objects.** Assembly is ported from
@@ -54,7 +58,12 @@ a real K2.
 5. **MAME is changed to match real hardware**, so the library is written once.
    Changes are limited to `m_core2x` (`f256k2x`). Leave VIA1 alone: the kernel
    types through it.
-6. **Single code bank in v1** (`$2000–$BFFF`).
+6. **Code banks are 40 KB PGZ chunks at `$n2000`.** Bank 0 is required.
+   Extra `#[bank(n)]` / `#[bank(auto)]` windows are ordinary far code, not
+   MMU overlays. Auto `#[ram]` starts at `$080000`.
+   The MicroKernel PGZ loader reaches only the first 512 KB, so `pgz.py` stages
+   banks at `$080000` and above below `$070000` (eight at most) and the startup
+   code copies them up from the `K2RELOC1` table.
 
 ---
 
@@ -111,15 +120,14 @@ WLA-DX has no PGZ writer. `r65/tools/pgz.py` wraps the linked image.
 | `$00E0–$00FF` | Library direct page: `$E0–$E7` arguments, `$E8–$FC` FAT. |
 | `$0200–$0FFF` | R65 lowram (`#[lowram]`). |
 | `$1000–$1FFF` | Stack. `S = $1FFF`. Default `#[stack(0x1000, 0x1FFF)]`. |
-| `$2000–$BFFF` | Code and ROM data. The only PGZ segment. |
+| `$2000–$BFFF` | Code and ROM data in bank 0. Extra `#[bank(n)]` windows load at `$n2000`. |
 | `$C000–$DFFF` | Library variables (`.RAMSECTION`). Cleared by the stub. Outside R65's allocator. |
 | `$E000–$FFFF` | RAM copy of flash, holding native vectors. |
 | `$010000–$011FFF` | Scratch during takeover only. |
-| `$020000–$03FFFF` | R65 `#[ram]`. |
-| `$040000–$06FFFF` | Graphics (Vicky-visible). Bitmap at `$040000` as in k2lib. |
-| `$070000` | Text plane (80×60, 2 bytes/cell). Same bank as colour for `MVN`. |
-| `$075000` | Colour plane (low = bg, high = fg). |
-| `$080000–$1FFFFF` | CPU-only SRAM (Vicky cannot fetch here). |
+| `$020000–$07FFFF` | Vicky-visible SRAM (graphics, tile maps, memtext). Explicit `#[ram(addr)]`. |
+| `$080000–$1FFFFF` | CPU-only SRAM. Auto `#[ram]`. |
+| `$070000` | Classic 80×60 text plane (stdlib screen). |
+| `$075000` | Classic colour plane. |
 
 ---
 
@@ -143,10 +151,16 @@ R65's `#[entry]` is exported as `main` and does **not** emit `SEI/CLC/XCE`.
 4. Native vectors: COP `$FFE4`, BRK `$FFE6`, ABORT `$FFE8`, NMI `$FFEA` →
    `rti`. IRQ `$FFEE` → handler (saves A/X/Y/DBR/D 16-bit, acks SOF, increments
    the frame counter, `rti`).
-5. Clear `$C000–$DFFF`. Unmask start-of-frame only
-   (`INT_MASK0 = $FF ^ $01`).
-6. `sep #$20; rep #$10; cli; jsl main`. On return, software reset:
-   `$F016A2 = $DE`, `$F016A3 = $AD`, `$F016A0 = $80` then `0`.
+   VIA0 (the Timer 1 used by `timer.r65`) is in interrupt group 1, bit 5
+   (`$F01661` / `$F0166D`), not in group 0.
+5. Clear `$C000–$DFFF`. Clear auto `#[ram]` bank `$08` (`MVN`, before reloc).
+   Unmask start-of-frame (`INT_MASK0 = $FF ^ $01`) and VIA0
+   (`INT_MASK1 = $FF ^ $20`).
+6. `sep #$20; rep #$10; cli; jsr main`. `#[entry]` does not RTS (it
+   halt-loops). Call `k2_quit`: mask IRQs, `D=0`, stop VIA T1, copy flash
+   back into `$E000` (slot 7), memtext off, classic text master, software
+   reset (`$DE/$AD` then `$80`/`0` at `$F016A2/3` / `$F016A0`), then
+   emulation `JMP ($FFFC)` if the poke does not take.
 
 ---
 
@@ -186,14 +200,17 @@ byte-identical.
 
 - zeropage `$10–$DF` (k2) vs `$00–$FF` (snes)
 - lowram auto `$0200–$0FFF` (k2) vs `$0100–$1FFF` (snes)
-- RAM `$020000–$03FFFF` (k2) vs `$7E2000–$7FFFFF` (snes)
+- RAM `$020000–$1FFFFF` (k2, auto from `$080000`) vs `$7E2000–$7FFFFF` (snes)
 - stack default `$1000–$1FFF` (k2) vs `$0100–$01FF` (snes)
 - MVN bank = address high byte
 - memory map from `k2_memmap.inc`
 - no `.SNESHEADER`, no SNES vectors, no `_emit_entry_setup`
 
-Errors on k2: `#[snesrom]`, `#[bank(n>0)]`, `#[bank(auto)]`, `#[interrupt]`
-(until later), explicit zeropage below `$10`.
+Errors on k2: `#[snesrom]`, `#[interrupt]` (until later), explicit zeropage
+below `$10`. `#[bank(n)]` and `#[bank(auto)]` are extra 40 KB PGZ windows at
+`$n2000`. Auto `#[ram]` starts at `$080000` (CPU-only SRAM); explicit
+`#[ram(addr)]` may land anywhere in `$020000–$1FFFFF`, including Vicky-visible
+graphics RAM.
 
 `--link-obj PATH` is repeatable and is appended to the generated `.link` file.
 

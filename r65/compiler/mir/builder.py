@@ -2519,6 +2519,17 @@ class MIRBuilder:
         if instruction.source_loc is None and self._current_source_loc is not None:
             instruction.source_loc = self._current_source_loc
 
+        # `*(0x030000 as far *u8)`: indirect addressing needs the 24-bit
+        # address in memory, so give a constant one a vreg of its own.
+        from r65.compiler.mir.nodes import LoadIndirect, StoreIndirect
+        if (isinstance(instruction, (LoadIndirect, StoreIndirect)) and instruction.is_far
+                and isinstance(instruction.pointer, Immediate)):
+            from r65.compiler.hir.types import BasicTypeInfo, PointerTypeInfo
+            pointer_type = PointerTypeInfo(is_far=True, pointee_type=BasicTypeInfo('u8'))
+            held = self.ctx.alloc_vreg(pointer_type, 'far_const')
+            self.emit(Move(dest=held, source=instruction.pointer, type_info=pointer_type))
+            instruction.pointer = held
+
         # Indexed Load/Store (index_register='X') only read X, which is what
         # the reuse cache relies on; anything that may change X ends it.
         if self._x_index_cache is not None and 'X' in index_writes(instruction):

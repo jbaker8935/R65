@@ -692,7 +692,14 @@ class AssemblyEmitter:
         self.emit_directive("    SLOT 0 $2000")
         self.emit_directive("    SLOT 1 $0000 SIZE $2000  ; low RAM / stack")
         self.emit_directive("    SLOT 2 $C000 SIZE $2000  ; library BSS")
-        self.emit_directive("    SLOT 3 $0000 SIZE $10000 ; far RAM banks")
+        self.emit_directive("    SLOT 3 $0000 SIZE $10000 ; far RAM bank $00")
+        # Extra 64 KB windows so each 65816 RAM bank is its own WLA slot.
+        # Two .RAMSECTION blocks cannot share SLOT 3 BANK $00 (linker:
+        # "No room for RAMSECTION ram.XX in RAM bank 0").
+        for cpu_bank in range(1, 16):
+            self.emit_directive(
+                f"    SLOT {3 + cpu_bank} $0000 SIZE $10000 ; far RAM bank ${cpu_bank:02X}"
+            )
         self.emit_directive(".ENDME")
         self.emit_blank_line()
         self.emit_directive(".ROMBANKMAP")

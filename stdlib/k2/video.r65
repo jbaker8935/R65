@@ -1,0 +1,94 @@
+// Vicky master, graphics CLUT, raster wait. Needs --target k2; CRT has taken over.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+
+include!("k2/mem.r65")
+
+const K2_IO_CTRL: u16 = 0x0001;
+const K2_SPR_BANK1: u8 = 0x40;
+
+#[hw(0x0001)]
+static mut K2_MMU_IO: u8;
+
+#[hw(0xF01000)]
+static mut K2_VKY_MSTR0: u8;
+#[hw(0xF01001)]
+static mut K2_VKY_MSTR1: u8;
+#[hw(0xF01002)]
+static mut K2_VKY_LAYER0: u8;
+#[hw(0xF01003)]
+static mut K2_VKY_LAYER1: u8;
+#[hw(0xF01004)]
+static mut K2_VKY_BORDER: u8;
+#[hw(0xF0100D)]
+static mut K2_VKY_BKG_B: u8;
+#[hw(0xF0100E)]
+static mut K2_VKY_BKG_G: u8;
+#[hw(0xF0100F)]
+static mut K2_VKY_BKG_R: u8;
+#[hw(0xF0101A)]
+static mut K2_RAST_ROW: u16;
+
+const K2_VKY_TEXT: u8 = 0x01;
+const K2_VKY_OVRLY: u8 = 0x02;
+const K2_VKY_GRAPH: u8 = 0x04;
+const K2_VKY_BITMAP: u8 = 0x08;
+const K2_VKY_TILE: u8 = 0x10;
+const K2_VKY_SPRITE: u8 = 0x20;
+const K2_VKY_FON_OVLY: u8 = 0x10;
+const K2_VKY_MEMTEXT: u8 = 0x40;
+
+const K2_CLUT0: far *u8 = 0xF03000 as far *u8;
+
+fn k2_vicky_init() {
+    K2_VKY_MSTR0 = K2_VKY_TEXT | K2_VKY_OVRLY | K2_VKY_GRAPH | K2_VKY_TILE | K2_VKY_SPRITE;
+    K2_VKY_MSTR1 = K2_VKY_FON_OVLY | K2_VKY_MEMTEXT;
+    K2_VKY_LAYER0 = 0x54;
+    K2_VKY_LAYER1 = 0x06;
+}
+
+fn k2_text_overlay(on @ A: u8) {
+    let mut c: u8 = K2_VKY_MSTR1;
+    if on != 0 {
+        c = c | K2_VKY_MEMTEXT;
+    } else {
+        c = c & 0xBF;
+    }
+    K2_VKY_MSTR1 = c;
+}
+
+fn k2_bkg(r @ A: u8, g: u8, b: u8) {
+    K2_VKY_BKG_R = r;
+    K2_VKY_BKG_G = g;
+    K2_VKY_BKG_B = b;
+}
+
+fn k2_clut_upload(src: far *u8) {
+    k2_copy(K2_CLUT0 as far *u8, src, 4096);
+}
+
+fn k2_wait_raster() {
+    let r0: u16 = K2_RAST_ROW;
+    if r0 >= 482 {
+        return;
+    }
+    loop {
+        let row: u16 = K2_RAST_ROW;
+        if row >= 482 {
+            return;
+        }
+        if row < r0 {
+            return;
+        }
+    }
+}
+
+fn k2_spr_bank(high @ A: u8) {
+    let mut v: u8 = K2_MMU_IO;
+    if high != 0 {
+        v = v | K2_SPR_BANK1;
+    } else {
+        v = v & 0xBF;
+    }
+    K2_MMU_IO = v;
+}

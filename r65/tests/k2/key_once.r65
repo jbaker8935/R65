@@ -1,0 +1,64 @@
+// One key press must give one event, even when the program stalls long
+// enough for the key to be released before it polls again.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/input.r65")
+
+static READY: [u8; 6] = "READY\0";
+static COUNT: [u8; 8] = "EVENTS=\0";
+
+#[lowram]
+static mut EVENTS: u8;
+
+fn poll() -> u8 {
+    k2_wait_frame();
+    k2_input_update();
+    let c: u8 = k2_key_get();
+    if c != 0 {
+        EVENTS++;
+    }
+    return c;
+}
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_input_init();
+    EVENTS = 0;
+    // Let the keyboard identification traffic settle.
+    let mut i: u8 = 0;
+    while i < 60 {
+        let _w: u8 = poll();
+        i++;
+    }
+    EVENTS = 0;
+    k2_goto(0, 0);
+    k2_puts(&READY as far *u8);
+    while poll() == 0 {
+    }
+    // Stall past the release of the key.
+    i = 0;
+    while i < 90 {
+        k2_wait_frame();
+        i++;
+    }
+    i = 0;
+    while i < 60 {
+        let _d: u8 = poll();
+        i++;
+    }
+    // Report, then keep counting so a second press shows.
+    let mut shown: u8 = 0;
+    loop {
+        if EVENTS != shown {
+            shown = EVENTS;
+            k2_goto(0, 2);
+            k2_puts(&COUNT as far *u8);
+            k2_print_u16(shown as u16);
+        }
+        let _e: u8 = poll();
+    }
+}

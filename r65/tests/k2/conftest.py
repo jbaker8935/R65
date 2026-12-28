@@ -91,7 +91,8 @@ def compile_k2(source: Path, build: Path, *, name: str = "prog") -> tuple[Path, 
     return binary, binary.with_suffix(".sym")
 
 
-def run_k2(pgz, name, commands, out, *, mame=MAME, sym=None, timeout=90, extra_files=None) -> int:
+def run_k2(pgz, name, commands, out, *, mame=MAME, sym=None, timeout=90,
+           extra_files=None, pre_commands=None) -> int:
     """Build a card image, run MAME with the Lua harness, return 0 on pass.
 
     extra_files: list of (Path, name_on_card) copied into the FAT root.
@@ -110,7 +111,8 @@ def run_k2(pgz, name, commands, out, *, mame=MAME, sym=None, timeout=90, extra_f
         files.extend(extra_files)
     create_image(img, files)
     job = out / "job.lua"
-    write_job(job, out=mame_out, app=name, sym=sym, commands=commands)
+    write_job(job, out=mame_out, app=name, sym=sym, commands=commands,
+              pre_commands=pre_commands)
     try:
         rc = run_mame(
             mame=mame, img=img, out=mame_out, play=False,

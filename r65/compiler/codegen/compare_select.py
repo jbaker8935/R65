@@ -60,16 +60,19 @@ class CompareSelector(BaseSelector):
                 operand.kind == LocationKind.STACK or
                 operand.index_register is not None
             ):
-                # When D=S is active (far pointer functions), stack offsets
-                # ARE direct page offsets. Use CPX/CPY with DP addressing.
-                # Only applies to D_EQUALS_S strategy (SET_DBR keeps DP at zeropage).
-                from r65.compiler.mir.nodes import FarPtrStrategy
+                # CPX/CPY dp reaches a stack slot only while D = S. That is
+                # guaranteed in a D = S function that makes no calls; around
+                # a call D may hold the caller's value, so use CMP d,S.
                 if (operand.kind == LocationKind.STACK and
-                    self.parent.current_function and
-                    self.parent.current_function.has_far_ptr_stack_params and
-                    self.parent.current_function.far_ptr_strategy != FarPtrStrategy.SET_DBR):
+                        operand.index_register is None and
+                        self._d_equals_s_throughout()):
                     opcode = getattr(Opcode, f"{mnemonic}_DP")
                     self._emit_instr(opcode, Address(operand.stack_offset))
+                elif operand.kind == LocationKind.STACK and operand.index_register is None:
+                    self.parent._ensure_m16_mode()
+                    self._emit_instr(Opcode.TXA if mnemonic == 'CPX' else Opcode.TYA,
+                                     comment="Index to A for stack compare")
+                    self._emit_load_store('CMP', operand)
                 else:
                     # CPX/CPY compare 16 bits (a u8 compare took TXA/TYA +
                     # CMP in m8 before reaching here), so the A that stands
@@ -96,6 +99,17 @@ class CompareSelector(BaseSelector):
                 # Use parent's opcode selection
                 opcode, op = self.parent._get_opcode_for_location(mnemonic, operand)
                 self._emit_instr(opcode, op)
+
+    def _d_equals_s_throughout(self) -> bool:
+        from r65.compiler.mir.nodes import Call, FarPtrStrategy, TraitDispatch
+
+        func = self.parent.current_function
+        return bool(
+            func and func.has_far_ptr_stack_params
+            and func.far_ptr_strategy != FarPtrStrategy.SET_DBR
+            and not any(isinstance(i, (Call, TraitDispatch))
+                        for block in func.blocks.values()
+                        for i in block.instructions))
 
     def _emit_signed_cmp(self, operand, is_immediate: bool, restore_a: bool = True):
         """

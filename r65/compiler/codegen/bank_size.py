@@ -14,6 +14,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 LOROM_BANK_SIZE = 0x8000   # 32KB
 HIROM_BANK_SIZE = 0x10000  # 64KB
+K2_BANK_SIZE = 0xA000      # 40KB PGZ window at $n2000-$nBFFF
 
 # Where bank 0's ROM header starts: `.SNESHEADER` writes from the game code
 # (`ID`, at $xFB2) through the vectors at $xFFF. The maker code before it
@@ -37,16 +38,17 @@ def _bytes(n: int) -> str:
 
 def check_bank_overflow(nodes: list, mir_program, rom_banks: int, is_hirom: bool,
                         bank0_end: Optional[Tuple[int, str]] = None,
-                        symbols: Optional[Mapping[str, int]] = None) -> None:
+                        symbols: Optional[Mapping[str, int]] = None,
+                        bank_size: Optional[int] = None) -> None:
     """Raise CodegenError if any ROM bank's code and data pass its end.
 
     *nodes* are the banks' contents, without what codegen places at fixed
     addresses itself (the header, vector tables and HiROM trampolines).
-    A bank holds `rom_bank_size` bytes; bank 0 stops at *bank0_end*, the
-    address the first of those fixed parts starts at and what it is. A
-    bank with an `include_asm!` file is measured without it, so it is
-    reported only when what is measured already overflows, and never
-    offered as room.
+    A bank holds `rom_bank_size` bytes (or *bank_size* when given, for the
+    K2 40 KB window); bank 0 stops at *bank0_end*, the address the first of
+    those fixed parts starts at and what it is. A bank with an
+    `include_asm!` file is measured without it, so it is reported only when
+    what is measured already overflows, and never offered as room.
     """
     from r65.compiler.codegen.address_calc import AddressCalculator
     from r65.compiler.codegen.asm_nodes import Label
@@ -56,7 +58,8 @@ def check_bank_overflow(nodes: list, mir_program, rom_banks: int, is_hirom: bool
 
     calc = AddressCalculator(0, symbols=symbols)
     addresses, _ = calc.calculate_with_labels(nodes)
-    bank_size = rom_bank_size(is_hirom)
+    if bank_size is None:
+        bank_size = rom_bank_size(is_hirom)
 
     def limit(bank: int) -> int:
         return bank0_end[0] if bank == 0 and bank0_end else bank_size

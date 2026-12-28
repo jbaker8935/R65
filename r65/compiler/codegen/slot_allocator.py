@@ -761,6 +761,10 @@ class StackSlotAllocator:
                     continue
             if hw_reg == 'A' and any(self._use_loads_a_first(use, vreg_id) for use in uses):
                 continue
+            # Argument setup cannot source a value from B (a stack push would
+            # send A instead), so a B-resident value used by a call needs a home.
+            if hw_reg == 'B' and any(type(use) in (Call, TraitDispatch) for use in uses):
+                continue
 
             candidates.append((vreg_id, def_instr, hw_reg, uses))
 

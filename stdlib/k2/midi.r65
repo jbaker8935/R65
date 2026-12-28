@@ -1,0 +1,10 @@
+// SAM2695 MIDI FIFO. Needs --target k2.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+
+#[hw(0xF01DA1)]
+static mut K2_MIDI_FIFO: u8;
+
+fn k2_midi_out(v @ A: u8) {
+    K2_MIDI_FIFO = v;
+}

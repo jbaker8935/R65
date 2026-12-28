@@ -1,0 +1,34 @@
+// Stdlib: k2_load_file_at skips to an offset.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/file.r65")
+
+static OK: [u8; 3] = "OK\0";
+static BAD: [u8; 5] = "FAIL\0";
+static NAME: [u8; 9] = "SEEK.DAT\0";
+
+#[ram]
+static mut BUF: [u8; 4];
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_sd_init();
+    BUF[0] = 0;
+    BUF[1] = 0;
+    BUF[2] = 0;
+    BUF[3] = 0;
+    let ok: u8 = k2_load_file_at(&NAME as far *u8, &BUF as far *u8, 4, 4);
+    k2_goto(0, 0);
+    if ok != 0 && BUF[0] == 'E' && BUF[1] == 'F' && BUF[2] == 'G' && BUF[3] == 'H' {
+        k2_puts(&OK as far *u8);
+    } else {
+        k2_puts(&BAD as far *u8);
+    }
+    loop {
+        k2_wait_frame();
+    }
+}

@@ -56,6 +56,11 @@ class MemoryAllocator:
 
         self.ram_start = self.target.ram_start
         self.ram_end = self.target.ram_end
+        self.auto_ram_start = (
+            self.target.auto_ram_start
+            if self.target.auto_ram_start is not None
+            else self.target.ram_start
+        )
 
         # Stack reservation (set via #[stack(lower, upper)])
         self.stack_lower: Optional[int] = None
@@ -369,16 +374,17 @@ class MemoryAllocator:
         Raises:
             Exception: If no space available
         """
-        address = self.ram_start
+        address = self.auto_ram_start
 
         # Find first free address that doesn't conflict
         while True:
             if address + size - 1 > self.ram_end:
                 raise MemoryAllocationError(f"Out of RAM space (need {size} bytes)", source_loc=None)
 
-            # Check if allocation would cross a 64KB bank boundary
-            boundary = self.target.ram_bank2_base
-            if address < boundary and address + size - 1 >= boundary:
+            # Never straddle a 64 KB bank. SNES has one such cut (ram_bank2_base);
+            # K2 SRAM is a run of 64 KB banks from ram_start through ram_end.
+            boundary = (address & 0xFF0000) + 0x10000
+            if address + size - 1 >= boundary:
                 address = boundary
                 continue
 
@@ -424,8 +430,8 @@ class MemoryAllocator:
                     source_loc=None
                 )
 
-            boundary = self.target.ram_bank2_base
-            if address < boundary and address + size - 1 >= boundary:
+            boundary = (address & 0xFF0000) + 0x10000
+            if address + size - 1 >= boundary:
                 raise MemoryAllocationError(
                     f"RAM allocation '{symbol.name}' at ${address:06X} ({size} bytes) "
                     f"crosses bank boundary at ${boundary:06X}",

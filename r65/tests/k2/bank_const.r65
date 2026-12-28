@@ -1,0 +1,25 @@
+// Spike: far call into bank 1, which reads its own constant data.
+include!("stdlib/k2/screen.r65")
+
+#[bank(1)]
+static MSG: [u8; 3] = "OK\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[bank(1)]
+fn show() {
+    k2_goto(0, 0);
+    k2_puts(&MSG as far *u8);
+}
+
+#[bank(0)]
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    show();
+    loop {
+        k2_wait_frame();
+    }
+}

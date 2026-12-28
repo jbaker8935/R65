@@ -347,17 +347,11 @@ class HIRBuilder:
         self.auto_bank_mode = False
         for decl in program.items:
             if isinstance(decl, ast.BankDirective):
-                if self.target.name == 'k2' and decl.is_auto:
-                    raise HIRError(
-                        "#[bank(auto)] is not valid on the k2 target",
-                        source_loc=getattr(decl, 'source_loc', None),
-                        hint="name the bank, or stay in bank 0; extra banks are extra PGZ chunks",
-                    )
                 if not self.target.allow_banks and (decl.is_auto or decl.bank_number != 0):
                     raise HIRError(
                         "#[bank] other than bank 0 is not valid on the k2 target",
                         source_loc=getattr(decl, 'source_loc', None),
-                        hint="v1 K2 programs occupy a single code bank at $2000-$BFFF",
+                        hint="this target does not allow extra #[bank] windows",
                     )
                 self.auto_bank_mode = decl.is_auto
                 self.current_bank = 0 if decl.is_auto else decl.bank_number

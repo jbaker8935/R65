@@ -145,6 +145,47 @@ fn k2_file_error() -> u8 {
     return k2_param[4];
 }
 
+#[lowram]
+static mut K2_SKIP_BUF: [u8; 64];
+
+fn k2_skip(n: u16) -> u16 {
+    let mut left: u16 = n;
+    let mut got: u16 = 0;
+    loop {
+        if left == 0 {
+            return got;
+        }
+        let mut chunk: u16 = 64;
+        if left < chunk {
+            chunk = left;
+        }
+        let nread: u16 = k2_read(&K2_SKIP_BUF as far *u8, chunk);
+        if nread == 0 {
+            return got;
+        }
+        got = got + nread;
+        left = left - nread;
+    }
+}
+
+fn k2_load_file_at(name: far *u8, dst: far *u8, offset: u16, max @ X: u16) -> u8 {
+    if k2_open(name) != 0 {
+        return 0;
+    }
+    if offset != 0 {
+        if k2_skip(offset) != offset {
+            k2_close();
+            return 0;
+        }
+    }
+    let n: u16 = k2_read(dst, max);
+    k2_close();
+    if n != 0 {
+        return 1;
+    }
+    return 0;
+}
+
 fn k2_load_file(name: far *u8, dst: far *u8, max @ X: u16) -> u8 {
     if k2_open(name) != 0 {
         return 0;
@@ -153,6 +194,11 @@ fn k2_load_file(name: far *u8, dst: far *u8, max @ X: u16) -> u8 {
     let size: u16 = k2_file_size_lo();
     if hi != 0 {
         K2_LOAD_ERROR = K2_FILE_TOO_BIG;
+        k2_close();
+        return 0;
+    }
+    if size == 0 {
+        K2_LOAD_ERROR = K2_FILE_NOT_FOUND;
         k2_close();
         return 0;
     }

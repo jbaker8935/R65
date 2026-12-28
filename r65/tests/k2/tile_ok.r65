@@ -1,0 +1,30 @@
+// Stdlib: tile map 0 register file.
+include!("stdlib/k2/screen.r65")
+include!("stdlib/k2/video.r65")
+include!("stdlib/k2/tile.r65")
+
+static OK: [u8; 3] = "OK\0";
+static BAD: [u8; 5] = "FAIL\0";
+
+#[stack(0x1000, 0x1FFF)]
+
+#[entry]
+fn main() -> ! {
+    k2_text_init();
+    k2_color(K2_WHITE, K2_NAVY as u16);
+    k2_clear();
+    k2_vicky_init();
+    k2_tile_set(0, 0x020000 as far *u8, 0);
+    k2_tilemap_define(0, 0x025000 as far *u8, 16, 22, 16);
+    k2_tilemap_show(0, 1);
+    let r: far *u8 = 0xF01200 as far *u8;
+    k2_goto(0, 0);
+    if (*r & 1) != 0 && r[3] == 0x02 && r[4] == 22 {
+        k2_puts(&OK as far *u8);
+    } else {
+        k2_puts(&BAD as far *u8);
+    }
+    loop {
+        k2_wait_frame();
+    }
+}

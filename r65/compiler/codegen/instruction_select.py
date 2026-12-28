@@ -743,10 +743,25 @@ class InstructionSelector:
         # arithmetic to correctly propagate carry. The bank byte is copied
         # unchanged from the source operand.
         if self._is_far_pointer(instr.type_info) and op in ('+', '-'):
-            left_loc = self._get_operand_location(instr.left)
             dest_loc = self._get_operand_location(instr.dest)
             # 16-bit add/sub on low 2 bytes (handles page-crossing carry)
             self._ensure_m16_mode()
+            if isinstance(instr.left, MIRImmediate):
+                # `0xF01900 as far *u8` + n: A is 16-bit, so load the low
+                # word, then write the bank byte from the immediate.
+                self._emit_immediate(Opcode.LDA_IMMEDIATE, instr.left.value & 0xFFFF)
+                if op == '+':
+                    self._emit_add(right_operand, True)
+                else:
+                    self._emit_sub(right_operand, True)
+                self._emit_store('STA', dest_loc)
+                self._ensure_m8_mode()
+                dest_bank = self._offset_location(dest_loc, 2)
+                self._emit_immediate(
+                    Opcode.LDA_IMMEDIATE, (instr.left.value >> 16) & 0xFF)
+                self._emit_store('STA', dest_bank)
+                return
+            left_loc = self._get_operand_location(instr.left)
             self._emit_load('LDA', left_loc)
             if op == '+':
                 self._emit_add(right_operand, True)  # 16-bit add (scaled)

@@ -41,6 +41,33 @@ def test_k2_asm_has_no_snes_header(tmp_path):
     assert "SLOTSIZE $A000" in asm or "SLOT 0 $2000" in asm
 
 
+def test_k2_allows_bank_auto(tmp_path):
+    src = tmp_path / "ba.r65"
+    src.write_text(
+        '#[lowram]\nstatic mut FLAG: u8;\n'
+        '#[bank(auto)]\nfn other() { FLAG = 1; }\n'
+        '#[bank(0)]\n#[entry]\nfn main() { other(); }\n',
+        encoding="utf-8",
+    )
+    asm = _compile(tmp_path, src)
+    assert "BANKSTOTAL 5" in asm or ".BANK 4" in asm
+
+
+def test_k2_auto_ram_starts_at_80000(tmp_path):
+    src = tmp_path / "ram.r65"
+    src.write_text(
+        '#[ram]\nstatic mut BUF: [u8; 4];\n'
+        '#[ram(0x020000)]\nstatic mut GFX: [u8; 4];\n'
+        '#[entry]\nfn main() { BUF[0] = 1; GFX[0] = 2; }\n',
+        encoding="utf-8",
+    )
+    asm = _compile(tmp_path, src)
+    assert "ram.08" in asm or "$080000" in asm or "ORGA $0000" in asm
+    assert "ram.02" in asm or "$020000" in asm
+    assert 'RAMSECTION "ram.08"' in asm and "SLOT 11" in asm
+    assert 'RAMSECTION "ram.02"' in asm and "SLOT 5" in asm
+
+
 def test_k2_allows_bank_1(tmp_path):
     src = tmp_path / "b1.r65"
     src.write_text(
@@ -51,6 +78,21 @@ def test_k2_allows_bank_1(tmp_path):
     )
     asm = _compile(tmp_path, src)
     assert "BANKSTOTAL 2" in asm
+
+
+def test_k2_far_immediate_add_is_16bit(tmp_path):
+    src = tmp_path / "faradd.r65"
+    src.write_text(
+        '#[lowram]\nstatic mut P: far *u8;\n'
+        '#[entry]\nfn main() {\n'
+        '    let n: u16 = 8;\n'
+        '    P = (0xF01900 as far *u8) + n;\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    asm = _compile(tmp_path, src)
+    assert "LDA #$F01900" not in asm
+    assert "LDA #$1900" in asm
 
 
 def test_k2_rejects_interrupt(tmp_path):

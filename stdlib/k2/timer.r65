@@ -1,0 +1,36 @@
+// VIA Timer 1 at 250 Hz. Include irq.r65 first. The CRT owns the IRQ vector
+// and dispatches to a near hook installed with k2_set_via_irq.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+
+#[hw(0xF01C04)]
+static mut K2_VIA_T1C_L: u8;
+#[hw(0xF01C05)]
+static mut K2_VIA_T1C_H: u8;
+#[hw(0xF01C06)]
+static mut K2_VIA_T1L_L: u8;
+#[hw(0xF01C0B)]
+static mut K2_VIA_ACR: u8;
+#[hw(0xF01C0D)]
+static mut K2_VIA_IFR: u8;
+#[hw(0xF01C0E)]
+static mut K2_VIA_IER: u8;
+
+const K2_VIA_T1_BIT: u8 = 0x40;
+// 250 Hz at 6.29375 MHz (period = latch+2). A 12.58 MHz VIA would need 50348.
+const K2_VIA_LATCH: u16 = 25173;
+
+fn k2_via_t1_start() {
+    K2_VIA_ACR = (K2_VIA_ACR & 0x3F) | 0x40;
+    K2_VIA_IER = K2_VIA_T1_BIT;
+    K2_VIA_IFR = K2_VIA_T1_BIT;
+    K2_VIA_T1L_L = K2_VIA_LATCH as u8;
+    K2_VIA_T1C_L = K2_VIA_LATCH as u8;
+    K2_VIA_T1C_H = (K2_VIA_LATCH >> 8) as u8;
+    K2_VIA_IER = 0x80 | K2_VIA_T1_BIT;
+}
+
+fn k2_via_t1_stop() {
+    K2_VIA_IER = K2_VIA_T1_BIT;
+    K2_VIA_IFR = K2_VIA_T1_BIT;
+}

@@ -5,7 +5,10 @@
 // after the frame counter bumps. #[interrupt] stays invalid on k2.
 
 extern fn k2_set_irq(addr @ X: u16);
+extern fn k2_set_via_irq(addr @ X: u16);
+extern fn k2_quit();
 extern static mut k2_irq_hook: u16;
+extern static mut k2_via_hook: u16;
 
 #[hw(0xF01650)]
 static mut K2_T0_CTRL: u8;
@@ -16,10 +19,14 @@ static mut K2_T0_VAL_MID: u8;
 #[hw(0xF01653)]
 static mut K2_T0_VAL_HI: u8;
 #[hw(0xF01654)]
-static mut K2_T0_CMP: u8;
+static mut K2_T0_CMP_CTRL: u8;
 #[hw(0xF01655)]
-static mut K2_T0_CMP_MID: u8;
+static mut K2_T0_CMP_L: u8;
 #[hw(0xF01656)]
-static mut K2_T0_CMP_HI: u8;
+static mut K2_T0_CMP_M: u8;
+#[hw(0xF01657)]
+static mut K2_T0_CMP_H: u8;
 #[hw(0xF01658)]
 static mut K2_T1_CTRL: u8;
+#[hw(0xF01660)]
+static mut K2_INT_PEND0: u8;

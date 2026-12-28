@@ -1,0 +1,85 @@
+// Hardware sprites 0-127. Include video.r65 first. Slots 64-127 use IO_CTRL bit 6.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+
+#[lowram]
+static mut K2_SPR_CTL: [u8; 128];
+
+fn k2_spr_size_code(size @ A: u8) -> u8 {
+    if size == 8 {
+        return 3;
+    }
+    if size == 24 {
+        return 1;
+    }
+    if size == 16 {
+        return 2;
+    }
+    return 0;
+}
+
+fn k2_sprite_define(slot @ A: u8, addr: far *u8, size: u8, clut: u8, layer: u8) {
+    let saved: u8 = K2_MMU_IO;
+    let mut high: u8 = 0;
+    if slot >= 64 {
+        high = 1;
+    }
+    k2_spr_bank(high);
+    let sz: u8 = k2_spr_size_code(size);
+    let ctl: u8 = (sz << 5) | (layer << 3) | (clut << 1);
+    K2_SPR_CTL[slot as u16] = ctl;
+    let r: far *u8 = (0xF01900 as far *u8) + (((slot as u16) & 63) << 3);
+    *r = ctl;
+    r[1] = addr as u8;
+    r[2] = ((addr as u16) >> 8) as u8;
+    r[3] = addr.bank_byte();
+    K2_MMU_IO = saved;
+}
+
+fn k2_sprite_move(slot @ A: u8, x: u16, y: u16) {
+    let saved: u8 = K2_MMU_IO;
+    let mut high: u8 = 0;
+    if slot >= 64 {
+        high = 1;
+    }
+    k2_spr_bank(high);
+    let r: far *u8 = (0xF01900 as far *u8) + (((slot as u16) & 63) << 3);
+    r[4] = x as u8;
+    r[5] = (x >> 8) as u8;
+    r[6] = y as u8;
+    r[7] = (y >> 8) as u8;
+    K2_MMU_IO = saved;
+}
+
+fn k2_sprite_show(slot @ A: u8, on: u8) {
+    let saved: u8 = K2_MMU_IO;
+    let mut high: u8 = 0;
+    if slot >= 64 {
+        high = 1;
+    }
+    k2_spr_bank(high);
+    let r: far *u8 = (0xF01900 as far *u8) + (((slot as u16) & 63) << 3);
+    if on != 0 {
+        *r = K2_SPR_CTL[slot as u16] | 1;
+    } else {
+        *r = K2_SPR_CTL[slot as u16];
+    }
+    K2_MMU_IO = saved;
+}
+
+fn k2_sprite_put(slot @ A: u8, addr: far *u8, size: u8, clut: u8, layer: u8, x: u16, y: u16) {
+    k2_sprite_define(slot, addr, size, clut, layer);
+    k2_sprite_move(slot, x, y);
+    k2_sprite_show(slot, 1);
+}
+
+fn k2_sprite_reset() {
+    let mut i: u8 = 0;
+    loop {
+        k2_sprite_show(i, 0);
+        if i == 127 {
+            return;
+        }
+        i++;
+    }
+}

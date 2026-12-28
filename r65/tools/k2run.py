@@ -43,7 +43,8 @@ def _lua_commands(commands: list[dict]) -> str:
 
 
 def write_job(path: Path, *, out: Path, app: str, sym: Path | None,
-              commands: list[dict], skip_boot: bool = False) -> None:
+              commands: list[dict], skip_boot: bool = False,
+              pre_commands: list[dict] | None = None) -> None:
     lines = [
         "return {",
         f"  OUT = {_lua_str(str(out))},",
@@ -53,6 +54,8 @@ def write_job(path: Path, *, out: Path, app: str, sym: Path | None,
     ]
     if sym is not None:
         lines.append(f"  SYM_PATH = {_lua_str(str(sym))},")
+    if pre_commands:
+        lines.append(f"  PRE_COMMANDS = {_lua_commands(pre_commands)},")
     lines.append(f"  COMMANDS = {_lua_commands(commands)},")
     lines.append("}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -99,7 +102,10 @@ def run_mame(*, mame: Path, img: Path, out: Path, play: bool,
         "-snapshot_directory", str(out),
     ]
     env = mame_env()
-    if not play:
+    if play:
+        # Host Esc is F256 RUN/STOP. Leave MAME UI Cancel on Scroll Lock.
+        args += ["-uimodekey", "SCRLOCK"]
+    else:
         args += ["-nothrottle"]
         if harness is not None:
             args += ["-autoboot_script", str(harness), "-autoboot_delay", "5"]

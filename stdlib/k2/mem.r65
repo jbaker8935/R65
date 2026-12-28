@@ -1,0 +1,98 @@
+// Flat SRAM copy and fill. Needs --target k2.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+
+include_asm!("k2/asm/k2_mem.s")
+
+extern fn k2_mvn();
+extern fn k2_far_fill8();
+extern static mut k2_mem_arg: [u8; 8];
+
+fn k2_mem_set_dest(dst: far *u8) {
+    k2_mem_arg[0] = dst as u8;
+    k2_mem_arg[1] = ((dst as u16) >> 8) as u8;
+    k2_mem_arg[2] = dst.bank_byte();
+}
+
+fn k2_mem_set_src(src: far *u8) {
+    k2_mem_arg[3] = src as u8;
+    k2_mem_arg[4] = ((src as u16) >> 8) as u8;
+    k2_mem_arg[5] = src.bank_byte();
+}
+
+fn k2_copy_chunk(dst: far *u8, src: far *u8, n @ X: u16) {
+    if n == 0 {
+        return;
+    }
+    k2_mem_set_dest(dst);
+    k2_mem_set_src(src);
+    k2_mem_arg[6] = n as u8;
+    k2_mem_arg[7] = (n >> 8) as u8;
+    k2_mvn();
+}
+
+fn k2_fill_chunk(dst: far *u8, val @ A: u8, n @ X: u16) {
+    if n == 0 {
+        return;
+    }
+    k2_mem_set_dest(dst);
+    k2_mem_arg[3] = val;
+    k2_mem_arg[4] = val;
+    k2_mem_arg[5] = 0;
+    k2_mem_arg[6] = n as u8;
+    k2_mem_arg[7] = (n >> 8) as u8;
+    k2_far_fill8();
+}
+
+fn k2_room_in_bank(p: far *u8) -> u16 {
+    let off: u16 = p as u16;
+    if off == 0 {
+        return 0xFFFF;
+    }
+    return 0 - off;
+}
+
+fn k2_copy(dst: far *u8, src: far *u8, n: u16) {
+    let mut left: u16 = n;
+    loop {
+        if left == 0 {
+            return;
+        }
+        let mut chunk: u16 = k2_room_in_bank(dst);
+        let src_room: u16 = k2_room_in_bank(src);
+        if src_room < chunk {
+            chunk = src_room;
+        }
+        if left < chunk {
+            chunk = left;
+        }
+        k2_copy_chunk(dst, src, chunk);
+        dst = dst + chunk;
+        src = src + chunk;
+        left = left - chunk;
+    }
+}
+
+fn k2_fill(dst: far *u8, val @ A: u8, n: u16) {
+    let mut left: u16 = n;
+    loop {
+        if left == 0 {
+            return;
+        }
+        let mut chunk: u16 = k2_room_in_bank(dst);
+        if left < chunk {
+            chunk = left;
+        }
+        k2_fill_chunk(dst, val, chunk);
+        dst = dst + chunk;
+        left = left - chunk;
+    }
+}
+
+fn k2_peek(addr: far *u8) -> u8 {
+    return *addr;
+}
+
+fn k2_poke(addr: far *u8, v @ A: u8) {
+    *addr = v;
+}

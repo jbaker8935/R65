@@ -19,6 +19,32 @@ def test_echo_compiles(tmp_path):
 
 
 @skip_no_mame
+def test_key_reported_once_across_a_stall(tmp_path):
+    """A K2X key arrives from the optical matrix and as PS/2 codes; a program
+    that stalls past the release must still see a single press. The second
+    press checks the next one is not swallowed."""
+    source = Path(__file__).with_name("key_once.r65")
+    binary, sym = compile_k2(source, tmp_path, name="keyonce")
+    pgz = pack_pgz(binary, tmp_path / "keyonce.pgz")
+    rc = run_k2(
+        pgz, "keyonce",
+        [
+            {"op": "wait_text", "text": "READY", "timeout": 25},
+            {"op": "key", "name": "A", "hold": 0.3, "after": 0.4},
+            {"op": "wait_text", "text": "EVENTS=1", "timeout": 20},
+            {"op": "key", "name": "A", "hold": 0.3, "after": 0.4},
+            {"op": "wait_text", "text": "EVENTS=2", "timeout": 20},
+            {"op": "exit"},
+        ],
+        tmp_path / "run",
+        sym=sym,
+        timeout=90,
+    )
+    log = tmp_path / "run" / "mame" / "probe.log"
+    assert rc == 0, log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "no log"
+
+
+@skip_no_mame
 def test_echo_keys_shift_arrows_mouse(tmp_path):
     binary, sym = compile_k2(ECHO, tmp_path, name="echo")
     pgz = pack_pgz(binary, tmp_path / "echo.pgz")

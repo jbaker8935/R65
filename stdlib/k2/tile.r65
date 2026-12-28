@@ -1,0 +1,59 @@
+// Tile maps 0-2 and tile sets 0-7. Include video.r65 first.
+//
+// Copyright (c) 2026 Neutron Emulation, LLC. MIT licensed.
+
+#[lowram]
+static mut K2_TILE_SIZE: [u8; 3];
+
+fn k2_tile_set(set @ A: u8, pixels: far *u8, square: u8) {
+    let n: u16 = (set as u16) & 7;
+    let r: far *u8 = (0xF01280 as far *u8) + (n << 2);
+    r[0] = pixels as u8;
+    r[1] = ((pixels as u16) >> 8) as u8;
+    r[2] = pixels.bank_byte();
+    r[3] = square << 3;
+}
+
+fn k2_tilemap_define(map @ A: u8, cells: far *u8, tile_size: u8, w: u16, h: u16) {
+    let n: u16 = (map as u16) & 3;
+    let r: far *u8 = (0xF01200 as far *u8) + ((n << 3) + (n << 2));
+    K2_TILE_SIZE[map as u16] = tile_size;
+    r[1] = cells as u8;
+    r[2] = ((cells as u16) >> 8) as u8;
+    r[3] = cells.bank_byte();
+    r[4] = w as u8;
+    r[5] = (w >> 8) as u8;
+    r[6] = h as u8;
+    r[7] = (h >> 8) as u8;
+    k2_tilemap_scroll(map, 0, 0, 0, 0);
+}
+
+fn k2_tilemap_scroll(map @ A: u8, x_px: u8, x_tiles: u16, y_px: u8, y_tiles: u16) {
+    let n: u16 = (map as u16) & 3;
+    let r: far *u8 = (0xF01200 as far *u8) + ((n << 3) + (n << 2));
+    let sx: u16 = (x_tiles << 4) + (x_px as u16);
+    let sy: u16 = (y_tiles << 4) + (y_px as u16);
+    r[8] = sx as u8;
+    r[9] = (sx >> 8) as u8;
+    r[10] = sy as u8;
+    r[11] = (sy >> 8) as u8;
+}
+
+fn k2_tilemap_show(map @ A: u8, on: u8) {
+    let n: u16 = (map as u16) & 3;
+    let r: far *u8 = (0xF01200 as far *u8) + ((n << 3) + (n << 2));
+    let mut ctl: u8 = on;
+    if K2_TILE_SIZE[map as u16] == 8 {
+        ctl = ctl | 0x10;
+    }
+    *r = ctl;
+}
+
+fn k2_tile_reset() {
+    K2_TILE_SIZE[0] = 8;
+    K2_TILE_SIZE[1] = 8;
+    K2_TILE_SIZE[2] = 8;
+    k2_tilemap_show(0, 0);
+    k2_tilemap_show(1, 0);
+    k2_tilemap_show(2, 0);
+}

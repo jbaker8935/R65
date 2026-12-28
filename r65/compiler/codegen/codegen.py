@@ -19,7 +19,8 @@ from r65.compiler.codegen.function_gen import ProgramFunctionGenerator
 from r65.compiler.optimize.peephole import optimize_nodes
 from r65.compiler.codegen.branch_fixup import fixup_nodes
 from r65.compiler.codegen.bank_size import (
-    HIROM_TRAMPOLINE_ORG, LOROM_HEADER_START, check_bank_overflow, rom_bank_size)
+    HIROM_TRAMPOLINE_ORG, K2_BANK_SIZE, LOROM_HEADER_START, check_bank_overflow,
+    rom_bank_size)
 from r65.compiler.codegen.emitter import emit_nodes
 from r65.compiler.codegen.constants import DEFAULT_STACK_LOWER, DEFAULT_STACK_UPPER, calculate_rom_size
 from r65.compiler.codegen.debug_info import DebugInfoCollector
@@ -399,7 +400,9 @@ class ProgramCodeGenerator:
         # ROM data and include_bytes! data go in their static's bank; open a
         # window for each such bank.
         rom_data_by_bank = self._rom_data_by_bank(mir_program)
-        incbins_by_bank = include_bytes_by_bank(mir_program, rom_bank_size(is_hirom))
+        k2 = getattr(self, 'target', None) is not None and self.target.name == 'k2'
+        incbins_by_bank = include_bytes_by_bank(
+            mir_program, K2_BANK_SIZE if k2 else rom_bank_size(is_hirom))
         for data_bank in [*rom_data_by_bank, *incbins_by_bank]:
             functions_by_bank.setdefault(data_bank, [])
         max_bank = max(functions_by_bank.keys()) if functions_by_bank else 0
@@ -676,9 +679,11 @@ class ProgramCodeGenerator:
             print(f"Branch fixup: {num_branch_fixups} long branch(es) fixed", file=sys.stderr)
 
         # Every bank's code and data must fit, sized as WLA-DX will lay them out
+        k2 = getattr(self, 'target', None) is not None and self.target.name == 'k2'
         check_bank_overflow([n for n in final_nodes if id(n) not in fixed],
                             mir_program, rom_banks, is_hirom, bank0_end,
-                            self.emitter.asm_symbols)
+                            self.emitter.asm_symbols,
+                            bank_size=K2_BANK_SIZE if k2 else None)
 
         # Convert nodes to assembly string
         assembly = emit_nodes(final_nodes)

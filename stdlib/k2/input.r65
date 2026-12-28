@@ -138,6 +138,12 @@ static mut KEY_NOW: [u8; 9];
 static mut KEY_OPTICAL: [u8; 9];
 #[lowram]
 static mut KEY_PS2: [u8; 9];
+// Keys the optical matrix reported whose PS/2 copy may still be queued, and
+// the matrix keys that were up at the last snapshot.
+#[lowram]
+static mut KEY_ECHO: [u8; 9];
+#[lowram]
+static mut KEY_GONE: [u8; 9];
 #[lowram]
 static mut KEY_Q: [u8; 16];
 #[lowram]
@@ -328,6 +334,8 @@ fn k2_ps2_code(code @ A: u8) {
         } else if code == 0x75 {
             key = K2_KEY_UP;
         }
+    } else if code == 0x76 {
+        key = 63;
     } else if code >= 0x69 {
         if code <= 0x7D {
             let pad: u8 = PS2_PAD[code - 0x69];
@@ -360,7 +368,12 @@ fn k2_ps2_code(code @ A: u8) {
         }
     } else {
         KEY_PS2[row] = KEY_PS2[row] | bit;
-        if (KEY_NOW[row] & bit) == 0 {
+        if (KEY_ECHO[row] & bit) != 0 {
+            // The matrix already reported this press. The key may have been
+            // released since, if the program was busy.
+            KEY_ECHO[row] = KEY_ECHO[row] & ~bit;
+            KEY_NOW[row] = KEY_NOW[row] | bit;
+        } else if (KEY_NOW[row] & bit) == 0 {
             KEY_NOW[row] = KEY_NOW[row] | bit;
             k2_key_pressed(key);
         }
@@ -573,6 +586,8 @@ fn k2_input_init() {
             break;
         }
         KEY_OPTICAL[i] = 0;
+        KEY_ECHO[i] = 0;
+        KEY_GONE[i] = 0;
         i++;
     }
     k2_ps2_reset();
@@ -615,6 +630,10 @@ fn k2_optical_update() {
         if i == 9 {
             break;
         }
+        // Forget an echo once its key has been up for two snapshots.
+        let gone: u8 = ~KEY_OPTICAL[i];
+        KEY_ECHO[i] = KEY_ECHO[i] & ~(KEY_GONE[i] & gone);
+        KEY_GONE[i] = gone;
         let now: u8 = KEY_OPTICAL[i] | KEY_PS2[i];
         let f: u8 = now & ~KEY_NOW[i];
         KEY_NOW[i] = now;
@@ -649,6 +668,7 @@ fn k2_optical_fire(row @ A: u8, f: u8) {
             break;
         }
         if (bits & 1) != 0 {
+            KEY_ECHO[row] = KEY_ECHO[row] | BIT[b & 7];
             k2_key_pressed((row << 3) | b);
         }
         bits = bits >> 1;
@@ -764,6 +784,69 @@ fn k2_mouse_x() -> u16 {
 
 fn k2_mouse_y() -> u16 {
     return K2_MOUSE_Y >> 1;
+}
+
+fn k2_mouse_hw_x() -> u16 {
+    return K2_MOUSE_X;
+}
+
+fn k2_mouse_hw_y() -> u16 {
+    return K2_MOUSE_Y;
+}
+
+fn k2_mouse_cursor(cross @ A: u8) {
+    let img: far *u8 = 0xF00C00 as far *u8;
+    let mut y: u8 = 0;
+    loop {
+        if y == 16 {
+            return;
+        }
+        let mut x: u8 = 0;
+        loop {
+            if x == 16 {
+                break;
+            }
+            let mut pix: u8 = 0;
+            if cross == 0 {
+                if x == 0 {
+                    pix = 1;
+                }
+                if y == x {
+                    pix = 1;
+                }
+                if y > x {
+                    if x < 8 {
+                        if y < 12 {
+                            pix = 0xFF;
+                        }
+                    }
+                }
+            } else {
+                if x > 2 {
+                    if x < 13 {
+                        if y > 2 {
+                            if y < 13 {
+                                if x == 7 {
+                                    pix = 0xFF;
+                                }
+                                if y == 7 {
+                                    pix = 0xFF;
+                                }
+                                if x == 7 {
+                                    if y == 7 {
+                                        pix = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            img[((y as u16) << 4) | (x as u16)] = pix;
+            x++;
+        }
+        y++;
+    }
 }
 
 fn k2_mouse_down(button @ A: u8) -> u8 {
