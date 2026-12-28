@@ -1,5 +1,11 @@
 # R65 - Modern Language for Retro Hardware
 
+NOTE: Experimental Fork targeting the Wildbits K2 hardware.   Code generator enhancements and hardware specific library.
+Leverages [k2lib](https://github.com/cmassat/k2lib) code for the library and pgz output (entry/exit code).
+Passes tests and generates working code for tested projects.
+
+PROOF OF CONCEPT.  Future support not guaranteed.
+
 R65 is a Rust-inspired programming language for the 6502/65816 processor family, designed for SNES development. It gives you the control of assembly with the safety and readability of a modern language.
 
 Website and documentation: [r65.dev](https://r65.dev/)
