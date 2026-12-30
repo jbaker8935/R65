@@ -1,11 +1,12 @@
 // Stdlib: far copy/fill across a 64 KB bank boundary.
+// Index with (p + n), not p[n]: (ptr),Y stays in the pointer's bank.
 include!("stdlib/k2/screen.r65")
 include!("stdlib/k2/mem.r65")
 
 static OK: [u8; 3] = "OK\0";
 static BAD: [u8; 5] = "FAIL\0";
 
-#[ram]
+#[zeropage(0x40)]
 static mut SRC: [u8; 8];
 
 #[stack(0x1000, 0x1FFF)]
@@ -19,11 +20,15 @@ fn main() -> ! {
     SRC[1] = 2;
     SRC[2] = 3;
     SRC[3] = 4;
-    let edge: far *u8 = 0x080100 as far *u8;
+    // 6 bytes remain in bank $08; +6 and a 16-byte fill must enter bank $09.
+    let edge: far *u8 = 0x08FFFA as far *u8;
+    let wrap: far *u8 = 0x080000 as far *u8;
+    wrap[0] = 0xAA;
     k2_fill(edge, 0xEE, 16);
     k2_copy(edge + 6, &SRC as far *u8, 4);
     k2_goto(0, 0);
-    if edge[6] == 1 && edge[7] == 2 && edge[8] == 3 && edge[9] == 4 && edge[5] == 0xEE && edge[12] == 0xEE {
+    let a: far *u8 = edge + 6;
+    if *a == 1 && *(a + 1) == 2 && *(a + 2) == 3 && *(a + 3) == 4 && *(edge + 5) == 0xEE && *(edge + 12) == 0xEE && *wrap == 0xAA {
         k2_puts(&OK as far *u8);
     } else {
         k2_puts(&BAD as far *u8);

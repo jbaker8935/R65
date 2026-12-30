@@ -738,12 +738,13 @@ class InstructionSelector:
                 if self._try_emit_inc_dec(op, dest_loc.hw_register, right_operand.value):
                     return
 
-        # FAR POINTER ARITHMETIC: 3-byte pointers need special handling.
-        # The low 2 bytes (address within bank) are updated with 16-bit
-        # arithmetic to correctly propagate carry. The bank byte is copied
-        # unchanged from the source operand.
+        # FAR POINTER ARITHMETIC: 3-byte pointers wrap at 16MB, not 64KB.
+        # Add/sub the low 16 bits, then ADC/SBC #0 into the bank byte so a
+        # crossing of $xxFFFF/$xx0000 updates the bank. SEP and LDA leave C
+        # alone, so the 16-bit C is the bank-byte carry/borrow.
         if self._is_far_pointer(instr.type_info) and op in ('+', '-'):
             dest_loc = self._get_operand_location(instr.dest)
+            bank_op = Opcode.ADC_IMMEDIATE if op == '+' else Opcode.SBC_IMMEDIATE
             # 16-bit add/sub on low 2 bytes (handles page-crossing carry)
             self._ensure_m16_mode()
             if isinstance(instr.left, MIRImmediate):
@@ -759,6 +760,7 @@ class InstructionSelector:
                 dest_bank = self._offset_location(dest_loc, 2)
                 self._emit_immediate(
                     Opcode.LDA_IMMEDIATE, (instr.left.value >> 16) & 0xFF)
+                self._emit_immediate(bank_op, 0)
                 self._emit_store('STA', dest_bank)
                 return
             left_loc = self._get_operand_location(instr.left)
@@ -768,11 +770,11 @@ class InstructionSelector:
             else:
                 self._emit_sub(right_operand, True)  # 16-bit sub (scaled)
             self._emit_store('STA', dest_loc)
-            # Copy bank byte unchanged from source to dest
             self._ensure_m8_mode()
             src_bank = self._offset_location(left_loc, 2)
             dest_bank = self._offset_location(dest_loc, 2)
             self._emit_load('LDA', src_bank)
+            self._emit_immediate(bank_op, 0)
             self._emit_store('STA', dest_bank)
             return
 
